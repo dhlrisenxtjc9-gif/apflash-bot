@@ -1,0 +1,8 @@
+telethon
+kvsqlite
+requests
+pyrogram
+aiosqlite
+opentele
+schedule
+user_agent
