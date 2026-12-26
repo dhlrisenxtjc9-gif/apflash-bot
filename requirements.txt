@@ -3,6 +3,6 @@ kvsqlite
 requests
 pyrogram
 aiosqlite
-opentele
+opentele==1.1.2
 schedule
 user_agent
