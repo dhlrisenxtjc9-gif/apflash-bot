@@ -1,220 +1,203 @@
-#!/usr/bin/env python
-# -*- coding: utf-8 -*-
 # حقوق المطور: الـمـطـور زيڪو الأسـطـورة♕•™
+"""بوت الأرقام والحسابات المتكامل — نسخة Python 3 الكاملة."""
 
-import os
+import html
 import math
-import json
-import shutil
-import time
-import datetime
+import os
 import random
-import asyncio
 import re
+import time
+import zipfile
+from datetime import datetime
 
-try:
-    import requests
-    from telethon.sessions import StringSession
-    from kvsqlite.sync import Client as uu
-    from telethon.tl.types import (
-        KeyboardButtonUrl,
-        KeyboardButton,
-        ReplyInlineMarkup,
-        DocumentAttributeFilename,
-        InputPeerUser,
-        InputPeerChannel,
-        UpdateBotPrecheckoutQuery,
-        UpdateNewMessage,
-        MessageActionPaymentSentMe,
-    )
-    from telethon import TelegramClient, events, functions, types, Button
-    from telethon.errors import (
-        ApiIdInvalidError,
-        PhoneNumberInvalidError,
-        PhoneCodeInvalidError,
-        PhoneCodeExpiredError,
-        SessionPasswordNeededError,
-        PasswordHashInvalidError,
-    )
-    from telethon.errors.rpcerrorlist import UserDeactivatedBanError
-    from telethon.tl.functions.account import GetAuthorizationsRequest
-    from telethon.tl.functions.messages import GetHistoryRequest
-    from plugins.messages import *
-    from plugins.get_code import *
-    from plugins.SessionConverter import *
-    from plugins.countries import get_all_countries_list
-except Exception:
-    os.system("python3 set_module.py")
-    try:
-        import requests
-        from telethon.sessions import StringSession
-        from kvsqlite.sync import Client as uu
-        from telethon.tl.types import (
-            KeyboardButtonUrl,
-            KeyboardButton,
-            DocumentAttributeFilename,
-            InputPeerUser,
-            InputPeerChannel,
-            UpdateBotPrecheckoutQuery,
-            UpdateNewMessage,
-            MessageActionPaymentSentMe,
-        )
-        from telethon import TelegramClient, events, functions, types, Button
-        from telethon.errors import (
-            ApiIdInvalidError,
-            PhoneNumberInvalidError,
-            PhoneCodeInvalidError,
-            PhoneCodeExpiredError,
-            SessionPasswordNeededError,
-            PasswordHashInvalidError,
-        )
-        from telethon.errors.rpcerrorlist import UserDeactivatedBanError
-        from telethon.tl.functions.account import GetAuthorizationsRequest
-        from telethon.tl.functions.messages import GetHistoryRequest
-        from plugins.messages import *
-        from plugins.get_code import *
-        from plugins.SessionConverter import *
-        from plugins.countries import get_all_countries_list
-    except Exception as errors:
-        print("An Error with: " + str(errors))
-        exit(0)
-
+from config import BOT_CONFIG
+from plugins.countries import get_all_countries_list
+from plugins.get_code import (
+    change_password,
+    count_ses,
+    enable_password,
+    get_code,
+    mtproto_complete_login,
+    mtproto_send_code,
+)
+from plugins.messages import MSGS
+from plugins.services import get_service_by_code
+from plugins.sms_provider import (
+    provider_cfg,
+    provider_clear_cache,
+    provider_get_balance,
+    provider_get_number,
+    provider_get_service_offers,
+    provider_get_status,
+    provider_is_configured,
+    provider_mask_key,
+    provider_request_resend,
+    provider_set_status,
+)
+from set_module import BASE_DIR, DB_DIR, SESSIONS_DIR, JsonDB, tg_api
 
 # ==================== الإعدادات الأساسية ====================
-if not os.path.isdir("database"):
-    os.mkdir("database")
+API_ID = BOT_CONFIG["api_id"]
+API_HASH = BOT_CONFIG["api_hash"]
+ADMIN_ID = int(BOT_CONFIG["admin_id"])
+ADMIN_ID_2 = int(BOT_CONFIG["admin_id_2"])
+NEW_PASSWORD = BOT_CONFIG["new_password"]
+TOKEN = BOT_CONFIG["token"]
+BOT_USERNAME = BOT_CONFIG["bot_username"]
+DEV_USERNAME = BOT_CONFIG["dev_username"]
 
-API_ID = "1724716"
-API_HASH = "00b2d8f59c12c1b9a4bc63b70b461b2f"
-admin = 1302618546
-admin2 = 8304874598
-new_password = "Visco"  # التحقق بخطوتين للحسابات التي سيتم بيعها
-token = "9203662009:AAFGqkUQMWSuXYoi5YvmFcWDhGaNaNtDvI4"
-bot_username = "dark_qqp_bot"
-dev_username = "dsjnk1001"
-
-client = TelegramClient("BotSession", api_id=API_ID, api_hash=API_HASH).start(bot_token=token)
-bot = client
-
-# Create DataBase
-db = uu("database/KingA.ss", "bot")
+# ==================== تهيئة قاعدة البيانات ====================
+db = JsonDB(os.path.join(DB_DIR, "KingA.json"))
 
 if not db.exists("accounts"):
     db.set("accounts", [])
-
-if not db.exists("countries") or not db.get("countries"):
+if not db.exists("countries") or not db.get("countries", []):
     db.set("countries", get_all_countries_list())
-
 if not db.exists("bad_guys"):
     db.set("bad_guys", [])
-
 if not db.exists("force"):
     db.set("force", [])
-
+if not db.exists("processed_payments"):
+    db.set("processed_payments", [])
 if not db.exists("admins"):
-    db.set("admins", [admin, admin2])
+    db.set("admins", [ADMIN_ID, ADMIN_ID_2])
 else:
-    cur_admins = [int(a) for a in db.get("admins")]
+    cur_admins = [int(x) for x in db.get("admins", [])]
     changed = False
-    for aid in (admin, admin2):
+    for aid in (ADMIN_ID, ADMIN_ID_2):
         if aid not in cur_admins:
             cur_admins.append(aid)
             changed = True
     if changed:
         db.set("admins", cur_admins)
-
 if not db.exists("payment_settings"):
-    db.set("payment_settings", {
-        "stars_per_usd": 50,
-        "binance_id": "لم يتم تعيين معرف بينانس بعد",
-    })
+    db.set(
+        "payment_settings",
+        {
+            "stars_per_usd": 50,
+            "binance_id": "لم يتم تعيين معرف بينانس بعد",
+        },
+    )
 
 
 # ==================== دوال مساعدة ====================
-def bot_api(method, payload=None):
-    url = f"https://api.telegram.org/bot{token}/{method}"
+def bot_send(method: str, params: dict = None, file_field: tuple = None) -> dict:
+    return tg_api(TOKEN, method, params or {}, file_field=file_field)
+
+
+def send_msg(chat_id, text: str, buttons: list = None, parse_mode: str = "HTML") -> dict:
+    params = {
+        "chat_id": chat_id,
+        "text": text,
+        "parse_mode": parse_mode,
+        "disable_web_page_preview": True,
+    }
+    if buttons is not None:
+        params["reply_markup"] = {"inline_keyboard": buttons}
+    return bot_send("sendMessage", params)
+
+
+def edit_msg(chat_id, message_id, text: str, buttons: list = None, parse_mode: str = "HTML") -> dict:
+    params = {
+        "chat_id": chat_id,
+        "message_id": message_id,
+        "text": text,
+        "parse_mode": parse_mode,
+        "disable_web_page_preview": True,
+    }
+    if buttons is not None:
+        params["reply_markup"] = {"inline_keyboard": buttons}
+    return bot_send("editMessageText", params)
+
+
+def answer_cb(cb_id: str, text: str = "", alert: bool = False) -> dict:
+    return bot_send(
+        "answerCallbackQuery",
+        {"callback_query_id": cb_id, "text": text, "show_alert": alert},
+    )
+
+
+def is_numeric_val(text: str) -> bool:
     try:
-        r = requests.post(url, json=payload or {}, timeout=20)
-        return r.json()
+        float(text)
+        return True
     except Exception:
-        return {}
+        return False
 
 
-def is_admin_user(user_id):
-    admins = [int(a) for a in (db.get("admins") if db.exists("admins") else [admin, admin2])]
-    return int(user_id) in (admin, admin2) or int(user_id) in admins
+def is_admin_user(user_id) -> bool:
+    uid = int(user_id)
+    admins = [int(x) for x in db.get("admins", [ADMIN_ID, ADMIN_ID_2])]
+    return uid == ADMIN_ID or uid == ADMIN_ID_2 or uid in admins
 
 
-def check_vip(user):
-    user_id = int(user)
-    if db.exists(f"vip_{user_id}"):
-        users = db.get(f"vip_{user_id}")
-        noww = time.time()
-        last_time = users["vip"]
-        timeee = int(db.get(f"vip_{user_id}_time"))
-        WAIT_TIMEE = int(timeee) * 24 * 60 * 60
-        elapsed_time = noww - last_time
-        if elapsed_time < WAIT_TIMEE:
-            return int(WAIT_TIMEE - elapsed_time)
-    return None
-
-
-def find_country_by_code(calling_code):
-    for c in db.get("countries"):
+def find_country_by_code(calling_code: str):
+    for c in db.get("countries", []):
         if str(c.get("calling_code")) == str(calling_code):
             return c
     return None
 
 
-def get_admin_keyboard():
-    return [
-        [Button.inline("- اعدادات الارقام 🚀 .", data="ajxjao")],
-        [
-            Button.inline("- الاشتراك الاجباري 〽️.", data="ajxkho"),
-            Button.inline("- قسم الادمنيه 👨‍✈️.", data="aksgl"),
-        ],
-        [
-            Button.inline("- قسم البيع و الشراء 💰 .", data="ajkofgl"),
-            Button.inline("💳 اعدادات الدفع ⭐.", data="payment_settings"),
-        ],
-        [
-            Button.inline("- قسم الرصيد 🤍.", data="ajkcoingl"),
-            Button.inline("- قسم الحظر 🚫.", data="bbvjls"),
-        ],
-        [
-            Button.inline("- قناة اثباتات التسليم 🖤 .", data="set_trust_channel"),
-            Button.inline("- تعديل رسالة القوانين 🔐 .", data="edit_rules"),
-        ],
-        [
-            Button.inline("📢 قسم الإذاعة", data="broadcast"),
-            Button.inline("📊 إحصائيات البوت", data="bot_stats"),
-        ],
-        [Button.inline("📦 نسخة احتياطية (Backup)", data="zip_all")],
-    ]
+def find_country_by_phone(phone_full: str):
+    best_match = None
+    best_len = 0
+    for c in db.get("countries", []):
+        cc_clean = str(c.get("calling_code", "")).rstrip("CK")
+        if cc_clean and phone_full.startswith(cc_clean) and len(cc_clean) > best_len:
+            best_match = c
+            best_len = len(cc_clean)
+    return best_match
 
 
-def get_user_buttons():
-    return [
-        [
-            Button.inline("- شراء رقم ✅ .", data="buy"),
-            Button.inline("💳 شحن رصيد ⭐.", data="deposit"),
-        ],
-        [
-            Button.inline("- سحب رصيد 💰.", data="ssart"),
-            Button.inline("- تحويل رصيد ♻️.", data="transfer"),
-        ],
-        [
-            Button.inline("- الدعم 👨‍✈️.", data="supper"),
-            Button.inline("- القوانين 🔐.", data="liscgh"),
-        ],
-        [
-            Button.inline("- بيع حساب 🚀.", data="sell"),
-            Button.url("👨‍💻 مراسلة المطور", f"https://t.me/{dev_username}"),
-        ],
-    ]
+def get_user_balance(user_id) -> float:
+    u = db.get(f"user_{user_id}", {"coins": 0, "id": int(user_id)})
+    return round(float(u.get("coins", 0)), 4)
 
 
-def build_countries_keyboard(countries, item_prefix, nav_action, back_cb, page=0, flt="all", price_field="price"):
+def adjust_user_balance(user_id, delta: float) -> float:
+    u = db.get(f"user_{user_id}", {"coins": 0, "id": int(user_id)})
+    new_bal = max(0.0, round(float(u.get("coins", 0)) + float(delta), 4))
+    u["coins"] = new_bal
+    u["id"] = int(user_id)
+    db.set(f"user_{user_id}", u)
+    return new_bal
+
+
+def notify_admins(text: str, buttons: list = None) -> None:
+    admins = sorted(set([ADMIN_ID, ADMIN_ID_2] + [int(x) for x in db.get("admins", [])]))
+    for aid in admins:
+        if aid > 0:
+            send_msg(aid, text, buttons)
+
+
+def save_order(order: dict) -> None:
+    db.set(f"order_{order['id']}", order)
+
+
+def get_order(order_id: str):
+    o = db.get(f"order_{order_id}", None)
+    return o if isinstance(o, dict) else None
+
+
+def get_user_orders(user_id, limit: int = 10) -> list:
+    items = []
+    for k in db.keys("order_%"):
+        o = db.get(k[0], None)
+        if isinstance(o, dict) and str(o.get("user_id", "")) == str(user_id):
+            items.append(o)
+    items.sort(key=lambda x: int(x.get("created_at", 0)), reverse=True)
+    return items[:limit]
+
+
+def build_countries_keyboard(
+    countries: list,
+    item_prefix: str,
+    nav_action: str,
+    back_cb: str,
+    page: int = 0,
+    flt: str = "all",
+    price_field: str = "price",
+) -> list:
     filtered = []
     for c in countries:
         reg = c.get("region", "foreign")
@@ -227,14 +210,14 @@ def build_countries_keyboard(countries, item_prefix, nav_action, back_cb, page=0
     per_page = 20
     total = len(filtered)
     total_pages = max(1, math.ceil(total / per_page))
-    page = max(0, min(int(page), total_pages - 1))
+    page = max(0, min(page, total_pages - 1))
     sliced = filtered[page * per_page : (page + 1) * per_page]
 
     buttons = [
         [
-            Button.inline(("✅ " if flt == "all" else "") + "🌍 الكل", data=f"pg:{nav_action}:all:0"),
-            Button.inline(("✅ " if flt == "arab" else "") + "🌙 العربية", data=f"pg:{nav_action}:arab:0"),
-            Button.inline(("✅ " if flt == "foreign" else "") + "🌐 الأجنبية", data=f"pg:{nav_action}:foreign:0"),
+            {"text": ("✅ " if flt == "all" else "") + "🌍 الكل", "callback_data": f"pg:{nav_action}:all:0"},
+            {"text": ("✅ " if flt == "arab" else "") + "🌙 العربية", "callback_data": f"pg:{nav_action}:arab:0"},
+            {"text": ("✅ " if flt == "foreign" else "") + "🌐 الأجنبية", "callback_data": f"pg:{nav_action}:foreign:0"},
         ]
     ]
 
@@ -243,7 +226,7 @@ def build_countries_keyboard(countries, item_prefix, nav_action, back_cb, page=0
         cc = c["calling_code"]
         nm = c["name"]
         pr = c.get(price_field, c.get("price", "0"))
-        btn = Button.inline(f"{nm} : {pr} $", data=f"{item_prefix}:{cc}")
+        btn = {"text": f"{nm} : {pr} $", "callback_data": f"{item_prefix}:{cc}"}
         if len(row) < 2:
             row.append(btn)
         else:
@@ -255,619 +238,785 @@ def build_countries_keyboard(countries, item_prefix, nav_action, back_cb, page=0
     if total_pages > 1:
         nav_row = []
         if page > 0:
-            nav_row.append(Button.inline("السابق ➡️", data=f"pg:{nav_action}:{flt}:{page - 1}"))
-        nav_row.append(Button.inline(f"📄 {page + 1}/{total_pages}", data="noop"))
+            nav_row.append({"text": "السابق ➡️", "callback_data": f"pg:{nav_action}:{flt}:{page - 1}"})
+        nav_row.append({"text": f"📄 {page + 1}/{total_pages}", "callback_data": "noop"})
         if page < total_pages - 1:
-            nav_row.append(Button.inline("⬅️ التالي", data=f"pg:{nav_action}:{flt}:{page + 1}"))
+            nav_row.append({"text": "⬅️ التالي", "callback_data": f"pg:{nav_action}:{flt}:{page + 1}"})
         buttons.append(nav_row)
 
-    buttons.append([Button.inline("رجوع ↩️", data=back_cb)])
+    buttons.append([{"text": "رجوع ↩️", "callback_data": back_cb}])
     return buttons
 
 
-async def check_force_sub(user_id):
-    force = db.get("force") if db.exists("force") else []
-    for channel in force:
-        try:
-            await client(functions.channels.GetParticipantRequest(
-                channel=channel,
-                participant=user_id,
-            ))
-        except Exception:
-            return channel
+def build_country_services_view(cc: str, user_id):
+    country = find_country_by_code(cc)
+    if country is None:
+        return None
+    local_tg = db.get(f"accounts_{cc}", [])
+    if not isinstance(local_tg, list):
+        local_tg = []
+    offers = provider_get_service_offers(cc, country, local_tg, db=db)
+    balance = get_user_balance(user_id)
+
+    total_instant = 0
+    buttons = []
+    row = []
+    for code, offer in offers.items():
+        total_instant += int(offer["count"])
+        badge = f" ({offer['count']})" if offer["count"] > 0 else " •"
+        btn = {
+            "text": f"{offer['emoji']} {offer['name']} | {offer['price']}${badge}",
+            "callback_data": f"svc:{cc}:{code}",
+        }
+        if len(row) < 2:
+            row.append(btn)
+        else:
+            buttons.append(row)
+            row = [btn]
+    if row:
+        buttons.append(row)
+
+    buttons.append([
+        {"text": "🔄 تحديث الأسعار", "callback_data": f"countries:{cc}"},
+        {"text": "رجوع للدول ↩️", "callback_data": "buy"},
+    ])
+    avail_label = f"{total_instant} رقم" if total_instant > 0 else "متاح عبر الطلب الفوري"
+    text = MSGS["COUNTRY_SERVICES_HEADER"] % (country["name"], cc, balance, avail_label)
+    return {"text": text, "buttons": buttons}
+
+
+def check_force_sub(user_id):
+    for channel in db.get("force", []):
+        ch = "@" + str(channel).lstrip("@")
+        res = bot_send("getChatMember", {"chat_id": ch, "user_id": user_id})
+        status = res.get("result", {}).get("status", "")
+        if status not in ("creator", "administrator", "member", "restricted"):
+            return str(channel).lstrip("@")
     return None
 
 
-# ==================== معالجة دفع نجوم تليجرام (Telegram Stars) ====================
-@client.on(events.Raw(types=[UpdateBotPrecheckoutQuery]))
-async def handle_pre_checkout(event):
-    bot_api("answerPreCheckoutQuery", {
-        "pre_checkout_query_id": str(event.query_id),
-        "ok": True,
-    })
+def get_user_buttons() -> list:
+    return [
+        [
+            {"text": "- شراء رقم ✅ .", "callback_data": "buy"},
+            {"text": "💳 شحن رصيد ⭐.", "callback_data": "deposit"},
+        ],
+        [
+            {"text": "📩 طلب كود", "callback_data": "req_code_menu"},
+            {"text": "📋 طلباتي وأرقامي", "callback_data": "my_orders"},
+        ],
+        [
+            {"text": "- بيع حساب 🚀.", "callback_data": "sell"},
+            {"text": "- تحويل رصيد ♻️.", "callback_data": "transfer"},
+        ],
+        [
+            {"text": "- سحب رصيد 💰.", "callback_data": "ssart"},
+            {"text": "- الدعم 👨‍✈️.", "callback_data": "supper"},
+        ],
+        [
+            {"text": "- القوانين 🔐.", "callback_data": "liscgh"},
+            {"text": "👨‍💻 مراسلة المطور", "url": f"https://t.me/{DEV_USERNAME}"},
+        ],
+    ]
 
 
-@client.on(events.Raw(types=[UpdateNewMessage]))
-async def handle_successful_payment(event):
-    msg = getattr(event, "message", None)
-    if not msg:
+def get_admin_keyboard() -> list:
+    return [
+        [
+            {"text": "- اعدادات الارقام 🚀 .", "callback_data": "ajxjao"},
+            {"text": "⚙️ إدارة المصدر (مخفي)", "callback_data": "provider_panel"},
+        ],
+        [
+            {"text": "- الاشتراك الاجباري 〽️.", "callback_data": "ajxkho"},
+            {"text": "- قسم الادمنيه 👨‍✈️.", "callback_data": "aksgl"},
+        ],
+        [
+            {"text": "- قسم البيع و الشراء 💰 .", "callback_data": "ajkofgl"},
+            {"text": "💳 اعدادات الدفع ⭐.", "callback_data": "payment_settings"},
+        ],
+        [
+            {"text": "- قسم الرصيد 🤍.", "callback_data": "ajkcoingl"},
+            {"text": "- قسم الحظر 🚫.", "callback_data": "bbvjls"},
+        ],
+        [
+            {"text": "- قناة اثباتات التسليم 🖤 .", "callback_data": "set_trust_channel"},
+            {"text": "- تعديل رسالة القوانين 🔐 .", "callback_data": "edit_rules"},
+        ],
+        [
+            {"text": "📢 قسم الإذاعة", "callback_data": "broadcast"},
+            {"text": "📊 إحصائيات البوت", "callback_data": "bot_stats"},
+        ],
+        [
+            {"text": "📦 نسخة احتياطية (Backup)", "callback_data": "zip_all"},
+        ],
+    ]
+
+
+def set_state(user_id, step: str, data: dict = None) -> None:
+    db.set(f"state_{user_id}", {"step": step, "data": data or {}})
+
+
+def get_state(user_id):
+    return db.get(f"state_{user_id}", None)
+
+
+def clear_state(user_id) -> None:
+    db.delete(f"state_{user_id}")
+
+
+def publish_trust_message(country_name: str, service_name: str, phone_number: str, price, user_id, code: str) -> None:
+    trust_ch = db.get("trust_channel", "")
+    if not trust_ch:
         return
-    action = getattr(msg, "action", None)
-    if isinstance(action, MessageActionPaymentSentMe):
-        try:
-            payload = action.payload.decode("utf-8", errors="ignore")
+    current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    trust_msg = MSGS["TRUST_MESSAGE"] % (
+        country_name,
+        service_name,
+        str(phone_number)[:8],
+        price,
+        str(user_id)[:8],
+        code,
+        current_time,
+    )
+    send_msg(
+        "@" + str(trust_ch).lstrip("@"),
+        trust_msg,
+        [[{"text": "شراء رقم فوري 🚀", "url": f"https://t.me/{BOT_USERNAME}"}]],
+    )
+
+
+def handle_message(msg: dict) -> None:
+    if msg.get("chat", {}).get("type", "") != "private":
+        return
+
+    user_id = msg["chat"]["id"]
+    text = (msg.get("text") or "").strip()
+    first_name = html.escape(msg.get("from", {}).get("first_name", "مستخدم"))
+    uname_raw = msg.get("from", {}).get("username")
+    username = f"@{uname_raw}" if uname_raw else "None"
+
+    bans = [str(x) for x in db.get("bad_guys", [])]
+    if str(user_id) in bans:
+        return
+
+    # معالجة الدفع الناجح عبر نجوم تليجرام
+    if "successful_payment" in msg:
+        sp = msg["successful_payment"]
+        payload = sp.get("invoice_payload", "")
+        charge = sp.get("telegram_payment_charge_id", payload)
+        done = db.get("processed_payments", [])
+        if charge not in done:
             parts = payload.split("_")
-            if parts[0] == "stars" and len(parts) >= 4:
-                pay_uid = int(parts[1])
-                usd_amt = float(parts[2])
+            if parts and parts[0] == "stars" and len(parts) >= 4:
+                pay_uid = parts[1]
+                usd_amt = round(float(parts[2]), 4)
                 stars = int(parts[3])
-                u = db.get(f"user_{pay_uid}") if db.exists(f"user_{pay_uid}") else {"coins": 0, "id": pay_uid}
-                u["coins"] = round(float(u["coins"]) + usd_amt, 4)
-                db.set(f"user_{pay_uid}", u)
-                await bot.send_message(
-                    pay_uid,
-                    f"✅ **تم شحن رصيدك بنجاح عبر نجوم تليجرام ⭐!**\n\n💰 المبلغ المضاف : **{usd_amt} $** ({stars} ⭐)\n💳 رصيدك الحالي : **{u['coins']} $**",
-                )
-                await bot.send_message(
-                    admin,
-                    f"⭐ **عملية شحن جديدة عبر نجوم تليجرام**\n\n🆔 المستخدم : `{pay_uid}`\n⭐ النجوم : {stars}\n💰 الرصيد المضاف : {usd_amt} $",
-                )
-        except Exception as e:
-            print("Payment error:", e)
-
-
-# ==================== الأوامر الأساسية ====================
-@client.on(events.NewMessage(pattern="/sell_price", func=lambda x: x.is_private))
-async def sell_price_cmd(event):
-    countries = db.get("countries")
-    text = ""
-    for i in countries:
-        text += f'{i["name"]} ({i["calling_code"]}): {i["sell_price"]}$\n'
-    await event.reply(text if text else "- لا توجد دول مضافة حالياً.")
-
-
-@client.on(events.NewMessage(pattern="/start", func=lambda x: x.is_private))
-async def start_cmd(event):
-    user_id = event.chat_id
-    bans = db.get("bad_guys") if db.exists("bad_guys") else []
-    if user_id in bans or str(user_id) in bans:
+                if usd_amt > 0:
+                    new_bal = adjust_user_balance(pay_uid, usd_amt)
+                    done.append(charge)
+                    db.set("processed_payments", done)
+                    send_msg(
+                        pay_uid,
+                        f"✅ <b>تم شحن رصيدك بنجاح عبر نجوم تليجرام ⭐!</b>\n\n"
+                        f"💰 المبلغ المضاف : <b>{usd_amt} $</b> ({stars} ⭐)\n"
+                        f"💳 رصيدك الحالي : <b>{new_bal} $</b>",
+                    )
+                    notify_admins(
+                        f"⭐ <b>عملية شحن جديدة عبر نجوم تليجرام</b>\n\n"
+                        f"🆔 المستخدم : <code>{pay_uid}</code>\n"
+                        f"👤 المعرف : {username}\n"
+                        f"⭐ النجوم : {stars}\n"
+                        f"💰 الرصيد المضاف : {usd_amt} $"
+                    )
         return
 
-    missing_channel = await check_force_sub(user_id)
-    if missing_channel:
-        await event.reply(
-            f"**⚠️︙عذراً عزيزي يجب عليك الاشتراك بقناة البوت**\n"
-            f"🚀︙القناه يتم بها عمليات تحديث البوت \n"
-            f"✨︙رابط القناه : @{missing_channel} \n\n• اشترك في القناه ثم أرسل : /start",
-            buttons=[
-                [Button.url("📢 اشترك في القناة", f"https://t.me/{missing_channel}")],
-                [Button.inline("🔄 تحقق من الاشتراك", data="main")],
-            ],
-        )
+    if text == "/sell_price":
+        countries = db.get("countries", [])
+        out = "\n".join(f"{i['name']} ({i['calling_code']}): {i['sell_price']}$" for i in countries)
+        send_msg(user_id, out if out else "- لا توجد دول مضافة حالياً.")
         return
 
-    keyboard = get_admin_keyboard()
-    buttons = get_user_buttons()
-
-    if not db.exists(f"user_{user_id}"):
-        db.set(f"user_{user_id}", {"coins": 0, "id": user_id})
-        if is_admin_user(user_id):
-            await event.reply(msgs["ADMIN_MESSAGE"], buttons=keyboard)
-        await event.reply(msgs["START_MESSAGE"].format(event.chat_id, 0), buttons=buttons)
-
-        user_info = await client.get_entity(user_id)
-        members = len(list(db.keys("user_%")))
-        username = "None" if user_info.username is None else "@" + str(user_info.username)
-        await bot.send_message(
-            admin,
-            f'• دخل شخص جديد الي البوت الخاص بك 👾\n\n- معلومات المستخدم الجديد .\n\n- اسمه : <a href="tg://user?id={user_id}">{user_info.first_name}</a>\n- معرفه : {username}\n- ايديه : {user_id}\n\n• اجمالي الاعضاء : {members}',
-            parse_mode="html",
-        )
-    else:
-        coins = db.get(f"user_{user_id}")["coins"]
-        if is_admin_user(user_id):
-            await event.reply(msgs["ADMIN_MESSAGE"], buttons=keyboard)
-        await event.reply(msgs["START_MESSAGE"].format(event.chat_id, coins), buttons=buttons)
-
-
-# ==================== أقسام الأدمن الرئيسية ====================
-@bot.on(events.CallbackQuery(pattern=b"^ajxjao$"))
-async def numgpv_button(event):
-    await event.answer(" - مرحباً بك عزيزي في قسم الارقام ☎️ .")
-    await event.edit(
-        "** 🚀︙مرحبا بك عزيزي بقسم الارقام ** \n ✅︙يمكنك التحكم في ارقامك بكل سهوله \n 👤︙الارقام يتم تحديثها تلقائي \n **✳️︙ماذا تنتظر اذهب الان للتحكم في الارقام **",
-        buttons=[
-            [Button.inline("- عدد ارقام البوت 🚀.", data="all_of_number")],
-            [
-                Button.inline("- اضافة دوله 🌎.", data="add_country"),
-                Button.inline("- حذف دوله ❌.", data="del_country"),
-            ],
-            [
-                Button.inline("- اضافة رقم ✅.", data="add"),
-                Button.inline("- حذف رقم ⛔.", data="del_account"),
-            ],
-            [Button.inline("🔄 تحميل جميع الدول العربية والأجنبية", data="reload_countries")],
-            [Button.inline("⦉ رجوع ⬅️ ⦊", data="admin_panel")],
-        ],
-    )
-
-
-@bot.on(events.CallbackQuery(pattern=b"^ajxkho$"))
-async def force_section(event):
-    await event.answer(" - مرحباً بك عزيزي في قسم الاشتراك الاجباري 〽️️ .")
-    await event.edit(
-        "** 〽️︙اختر ماذا تريده من قسم الاشتراك الاجباري **",
-        buttons=[
-            [
-                Button.inline("- اضافة قناه 🌟.", data="add_force"),
-                Button.inline("- حذف قناه ⛔.", data="del_force"),
-            ],
-            [Button.inline("⦉ رجوع ⬅️ ⦊", data="admin_panel")],
-        ],
-    )
-
-
-@bot.on(events.CallbackQuery(pattern=b"^aksgl$"))
-async def admins_section(event):
-    await event.answer(" - مرحباً بك عزيزي في قسم الادمنيه 👨‍✈️️ .")
-    await event.edit(
-        "** 👨‍✈️️︙اختر ماذا تريده من قسم الادمنيه **",
-        buttons=[
-            [
-                Button.inline("- اضافة ادمن 🤍.", data="add_admin"),
-                Button.inline("- حذف ادمن ✖️.", data="del_admin"),
-            ],
-            [Button.inline("⦉ رجوع ⬅️ ⦊", data="admin_panel")],
-        ],
-    )
-
-
-@bot.on(events.CallbackQuery(pattern=b"^ajkofgl$"))
-async def buy_sell_section(event):
-    await event.answer(" - مرحباً بك عزيزي في قسم الشراء و البيع♻️ .")
-    await event.edit(
-        "**♻️︙اختر ماذا تريده من قسم البيع و الشراء **",
-        buttons=[
-            [
-                Button.inline("- تغيير سعر شراء 🚀.", data="change_price"),
-                Button.inline("- تغيير سعر بيع ✅.", data="change_sell_price"),
-            ],
-            [Button.inline("⦉ رجوع ⬅️ ⦊", data="admin_panel")],
-        ],
-    )
-
-
-@bot.on(events.CallbackQuery(pattern=b"^ajkcoingl$"))
-async def coins_section(event):
-    await event.answer(" - مرحباً بك عزيزي في قسم النقاط .")
-    await event.edit(
-        "**💰︙اختر ماذا تريده من قسم النقاط **",
-        buttons=[
-            [
-                Button.inline("- اضافة رصيد 💰.", data="add_coins"),
-                Button.inline("- خصم رصيد ✨.", data="del_coins"),
-            ],
-            [Button.inline("⦉ رجوع ⬅️ ⦊", data="admin_panel")],
-        ],
-    )
-
-
-@bot.on(events.CallbackQuery(pattern=b"^bbvjls$"))
-async def ban_section(event):
-    await event.answer(" - مرحباً بك عزيزي في قسم الحظر .")
-    await event.edit(
-        "**🚫︙اختر ماذا تريده من قسم الحظر **",
-        buttons=[
-            [
-                Button.inline("- حظر شخص 🚫.", data="ban"),
-                Button.inline("- الغاء حظر ✅.", data="unban"),
-            ],
-            [Button.inline("⦉ رجوع ⬅️ ⦊", data="admin_panel")],
-        ],
-    )
-
-
-@bot.on(events.CallbackQuery(pattern=b"^reply_"))
-async def reply_button(event):
-    data = event.data.decode("utf-8")
-    target_uid = int(data.split("_")[-1])
-    async with bot.conversation(event.chat_id) as conv:
-        await conv.send_message("الرجاء إرسال الرسالة التي تريد إرسالها للعضو.")
-        response = await conv.get_response()
-        await bot.send_message(target_uid, f"رسالة من الدعم: {response.text}")
-        await conv.send_message("تم إرسال الرسالة للعضو بنجاح.")
-
-
-@bot.on(events.CallbackQuery(pattern=b"^ssart$"))
-async def withdraw_balance(event):
-    user_id = event.chat_id
-    user_data = db.get(f"user_{user_id}")
-    if user_data["coins"] < 1:
-        await event.answer(" - الحد الأدنى للسحب هو 1$.", alert=True)
-        return
-    async with bot.conversation(user_id) as conv:
-        await conv.send_message("- أرسل رقم الكاش الخاص بك أو محفظتك.")
-        cash_info = await conv.get_response()
-        await conv.send_message("- أدخل الكمية التي تريد سحبها.")
-        amount_info = await conv.get_response()
-        try:
-            amount = float(amount_info.text)
-            if amount <= 0 or amount > user_data["coins"]:
-                await conv.send_message("- لا يمكنك سحب أكثر مما لديك من الرصيد.")
-                return
-            user_data["coins"] -= amount
-            db.set(f"user_{user_id}", user_data)
-            uname = f"@{event.sender.username}" if getattr(event.sender, "username", None) else "None"
-            await bot.send_message(
-                admin,
-                f"• تم سحب الرصيد بنجاح من عضو:\n\n- ايديه: {user_id}\n- يوزره: {uname}\n- الرسالة: {cash_info.text}\n- مبلغ الرصيد المسحوب: {amount}",
-                buttons=[[Button.inline("✅︙تاكيد عملية التحويل .", data=f"confirm_withdraw_{user_id}")]],
+    if text in ("/start", "/cancel"):
+        clear_state(user_id)
+        missing_ch = check_force_sub(user_id)
+        if missing_ch is not None:
+            sub_msg = (
+                "<b>⚠️︙عذراً عزيزي يجب عليك الاشتراك بقناة البوت</b>\n"
+                "🚀︙القناة يتم بها نشر تحديثات البوت\n"
+                f"✨︙رابط القناة : @{missing_ch}\n\n"
+                "• اشترك في القناة ثم أرسل : /start"
             )
-            await conv.send_message(f"- تم سحب {amount} من رصيدك بنجاح.")
-        except ValueError:
-            await conv.send_message("- يجب إدخال رقم صحيح لكمية الرصيد.")
-
-
-@bot.on(events.CallbackQuery(pattern=b"^confirm_withdraw_"))
-async def confirm_withdraw(event):
-    data = event.data.decode("utf-8")
-    target_uid = int(data.split("_")[-1])
-    await bot.send_message(target_uid, "- تم تحويل الرصيد بنجاح.")
-    await event.edit("تم إرسال الرسالة للعضو بنجاح.")
-
-
-@bot.on(events.CallbackQuery(pattern=b"^supper$"))
-async def support_button(event):
-    user_id = event.chat_id
-    async with bot.conversation(user_id) as conv:
-        await conv.send_message("ارسل رسالتك و سيتم الرد عليك من قبل الدعم بعد فتره من الزمن.", buttons=[Button.inline("رجوع", data="main")])
-        response = await conv.get_response()
-        user_info = await client.get_entity(user_id)
-        username = f"@{user_info.username}" if user_info.username else "None"
-        await bot.send_message(
-            admin,
-            f"رسالة جديدة من الدعم:\n\n"
-            f"- اسم المستخدم: <a href='tg://user?id={user_id}'>{user_info.first_name}</a>\n"
-            f"- معرف المستخدم: {username}\n"
-            f"- ايدي المستخدم: {user_id}\n\n"
-            f"الرسالة: {response.text}",
-            parse_mode="html",
-            buttons=[Button.inline("الرد على العضو", data=f"reply_{user_id}")],
-        )
-        await conv.send_message("تم إرسال رسالتك إلى الدعم، سيتم الرد عليك في أقرب وقت ممكن.")
-
-
-@bot.on(events.CallbackQuery(pattern=b"^liscgh$"))
-async def rules_button(event):
-    if db.exists("rules_message"):
-        rules_message = db.get("rules_message")
-    else:
-        rules_message = (
-            "مرحباً عزيزي، يجب عليك الالتزام بالقوانين التالية:\n\n"
-            "1. لا تنشر محتوى غير لائق.\n"
-            "2. لا تستخدم البوت لأغراض غير قانونية.\n"
-            "3. يجب عليك التحلي بالصبر والاحترام في التعامل مع الآخرين.\n"
-            "4. في حالة وجود مشكلة، تواصل مع الدعم الفني."
-        )
-    await event.edit(rules_message, buttons=[Button.inline("رجوع", data="main")])
-
-
-@bot.on(events.CallbackQuery(pattern=b"^edit_rules$"))
-async def edit_rules_button(event):
-    if not is_admin_user(event.chat_id):
-        return
-    async with bot.conversation(event.chat_id) as conv:
-        await conv.send_message("الرجاء إرسال رسالة القوانين الجديدة.")
-        response = await conv.get_response()
-        db.set("rules_message", response.text)
-        await conv.send_message("تم تحديث رسالة القوانين بنجاح.", buttons=[[Button.inline("⦉ رجوع ⬅️ ⦊", data="admin_panel")]])
-
-
-# ==================== المعالج الشامل للأزرار ====================
-@client.on(events.callbackquery.CallbackQuery())
-async def start_lis(event):
-    data = event.data.decode("utf-8")
-    user_id = event.chat_id
-    bans = db.get("bad_guys") if db.exists("bad_guys") else []
-    global new_password
-
-    # تجاهل الأزرار المعالجة بدوال مستقلة أعلاه
-    if data in ("ajxjao", "ajxkho", "aksgl", "ajkofgl", "ajkcoingl", "bbvjls", "ssart", "supper", "liscgh", "edit_rules"):
-        return
-    if data.startswith(("reply_", "confirm_withdraw_")):
-        return
-
-    if data == "noop":
-        await event.answer()
-        return
-
-    # التنقل بين صفحات الدول والتصفية
-    if data.startswith("pg:"):
-        await event.answer()
-        parts = data.split(":")
-        action = parts[1] if len(parts) > 1 else "buy"
-        flt = parts[2] if len(parts) > 2 else "all"
-        page = int(parts[3]) if len(parts) > 3 else 0
-        countries = db.get("countries")
-        nav_map = {
-            "buy": ("countries", "main", "price", msgs["COUNTRY_LIST"]),
-            "add": ("rig", "admin_panel", "price", "- اختر الدولة التي تريد اضافة الرقم بها"),
-            "del_account": ("show", "admin_panel", "price", "- اختر الدولة التي تريد حذف رقم منها"),
-            "del_country": ("delete", "admin_panel", "price", "- اختر الدولة التي تريد حذفها"),
-            "change_price": ("chg", "admin_panel", "price", "- اختر الدولة التي تريد تغيير سعرها"),
-            "change_sell_price": ("chs", "admin_panel", "sell_price", "- اختر الدولة التي تريد تغيير سعرها\n- سعر البيع هو السعر بجانب اسم الدولة"),
-        }
-        if action in nav_map:
-            prefix, back_cb, field, title = nav_map[action]
-            btns = build_countries_keyboard(countries, prefix, action, back_cb, page, flt, field)
-            await event.edit(title, parse_mode="markdown", buttons=btns)
-        return
-
-    if data == "reload_countries" and is_admin_user(user_id):
-        all_c = get_all_countries_list()
-        db.set("countries", all_c)
-        await event.answer(f"✅ تم تحميل {len(all_c)} دولة عربية وأجنبية بنجاح!", alert=True)
-        return
-
-    if data == "payment_settings" and is_admin_user(user_id):
-        await event.answer()
-        ps = db.get("payment_settings")
-        await event.edit(
-            f"**💳︙اعدادات الدفع الحالية**\n\n"
-            f"⭐ سعر 1$ بنجوم تليجرام : **{ps['stars_per_usd']} ⭐**\n"
-            f"🟡 معرف / محفظة بينانس : `{ps['binance_id']}`",
-            buttons=[
-                [Button.inline("⭐ تعديل سعر النجوم", data="set_stars_rate")],
-                [Button.inline("🟡 تعديل معرف بينانس", data="set_binance_id")],
-                [Button.inline("⦉ رجوع ⬅️ ⦊", data="admin_panel")],
-            ],
-        )
-        return
-
-    if data == "set_stars_rate" and is_admin_user(user_id):
-        async with bot.conversation(user_id) as x:
-            await x.send_message("⭐ أرسل عدد نجوم تليجرام التي تعادل 1$ (مثال: 50):")
-            ch = await x.get_response()
-            if not ch.text.isdigit() or int(ch.text) <= 0:
-                await x.send_message("❌ أرسل عدد النجوم كرقم صحيح فقط.")
-                return
-            ps = db.get("payment_settings")
-            ps["stars_per_usd"] = int(ch.text)
-            db.set("payment_settings", ps)
-            await x.send_message(f"✅ تم تحديث سعر النجوم: كل 1$ = {ch.text} ⭐", buttons=[[Button.inline("⦉ رجوع ⬅️ ⦊", data="payment_settings")]])
-        return
-
-    if data == "set_binance_id" and is_admin_user(user_id):
-        async with bot.conversation(user_id) as x:
-            await x.send_message("🟡 أرسل معرف Binance Pay ID أو عنوان محفظة USDT الجديد:")
-            ch = await x.get_response()
-            ps = db.get("payment_settings")
-            ps["binance_id"] = ch.text.strip()
-            db.set("payment_settings", ps)
-            await x.send_message("✅ تم تحديث بيانات بينانس بنجاح.", buttons=[[Button.inline("⦉ رجوع ⬅️ ⦊", data="payment_settings")]])
-        return
-
-    if data.startswith("approve_pay_") and is_admin_user(user_id):
-        parts = data.split("_")
-        target_uid = int(parts[2])
-        amt = float(parts[3])
-        u = db.get(f"user_{target_uid}") if db.exists(f"user_{target_uid}") else {"coins": 0, "id": target_uid}
-        u["coins"] = round(float(u["coins"]) + amt, 4)
-        db.set(f"user_{target_uid}", u)
-        await event.answer("✅ تم تأكيد الدفع وإضافة الرصيد.")
-        await event.edit(f"✅ تم تأكيد شحن مبلغ **{amt} $** للمستخدم `{target_uid}` بنجاح.")
-        await bot.send_message(target_uid, f"✅ **تم قبول طلب الشحن الخاص بك عبر بينانس!**\n\n💰 تم إضافة : **{amt} $**\n💳 رصيدك الحالي : **{u['coins']} $**")
-        return
-
-    if data.startswith("reject_pay_") and is_admin_user(user_id):
-        target_uid = int(data.split("_")[2])
-        await event.answer("❌ تم رفض الطلب.")
-        await event.edit(f"❌ تم رفض طلب الشحن للمستخدم `{target_uid}`.")
-        await bot.send_message(target_uid, "❌ عذراً، تم رفض طلب الشحن الخاص بك عبر بينانس. تأكد من صحة البيانات أو تواصل مع الدعم.")
-        return
-
-    if data == "bot_stats" and is_admin_user(user_id):
-        await event.answer()
-        users_count = len(list(db.keys("user_%")))
-        acc_count = sum(len(db.get(k[0])) for k in db.keys("accounts_%"))
-        countries_count = len(db.get("countries"))
-        await event.edit(
-            f"**📊︙إحصائيات البوت**\n\n"
-            f"👥 عدد الأعضاء : **{users_count}**\n"
-            f"📱 عدد الأرقام المتوفرة : **{acc_count}**\n"
-            f"🌎 عدد الدول المضافة : **{countries_count}**",
-            buttons=[[Button.inline("⦉ رجوع ⬅️ ⦊", data="admin_panel")]],
-        )
-        return
-
-    if data == "broadcast" and is_admin_user(user_id):
-        async with bot.conversation(user_id) as x:
-            await x.send_message("📢 أرسل الآن نص الإذاعة لإرسالها إلى جميع أعضاء البوت:")
-            msg = await x.get_response()
-            sent = 0
-            for uk in db.keys("user_%"):
-                uid = int(str(uk[0]).replace("user_", ""))
-                try:
-                    await bot.send_message(uid, msg.text)
-                    sent += 1
-                except Exception:
-                    pass
-            await x.send_message(f"✅ تم إرسال الإذاعة إلى **{sent}** مستخدم.", buttons=[[Button.inline("⦉ رجوع ⬅️ ⦊", data="admin_panel")]])
-        return
-
-    if data == "change_sell_price":
-        countries = db.get("countries")
-        buttons = build_countries_keyboard(countries, "chs", "change_sell_price", "admin_panel", 0, "all", "sell_price")
-        await event.edit("- اختر الدولة التي تريد تغيير سعرها\n- سعر البيع هو السعر بجانب اسم الدولة", parse_mode="markdown", buttons=buttons)
-        return
-
-    if data.startswith(("chs:", "chs_")):
-        sep = ":" if data.startswith("chs:") else "_"
-        parts = data.split(sep)
-        calling_code = parts[1]
-        c = find_country_by_code(calling_code)
-        name = c["name"] if c else (parts[2] if len(parts) > 2 else calling_code)
-        async with bot.conversation(event.chat_id) as x:
-            await x.send_message(f"- ارسل الان سعر البيع الجديد الذي تريد تعيينه لدولة {name}")
-            ch = await x.get_response()
-            try:
-                price = float(ch.text)
-            except ValueError:
-                await x.send_message("- برجاء ارسل العدد ارقام او ارقام عشرية ")
-                return
-            countries = db.get("countries")
-            for i in countries:
-                if calling_code == i["calling_code"]:
-                    i["sell_price"] = price
-                    db.set("countries", countries)
-                    await x.send_message(f"- تم تغيير سعر دولة {name} الي {price}")
-                    return
-            await x.send_message("- حدث خطأ اثناء تغيير سعر الخدمة ❌")
-        return
-
-    if data == "change_price":
-        countries = db.get("countries")
-        buttons = build_countries_keyboard(countries, "chg", "change_price", "admin_panel", 0, "all", "price")
-        await event.edit("- اختر الدولة التي تريد تغيير سعرها", parse_mode="markdown", buttons=buttons)
-        return
-
-    if data.startswith(("chg:", "chg_")):
-        sep = ":" if data.startswith("chg:") else "_"
-        parts = data.split(sep)
-        calling_code = parts[1]
-        c = find_country_by_code(calling_code)
-        name = c["name"] if c else (parts[2] if len(parts) > 2 else calling_code)
-        async with bot.conversation(event.chat_id) as x:
-            await x.send_message(f"- ارسل الان السعر الجديد الذي تريد تعيينه لدولة {name}")
-            ch = await x.get_response()
-            try:
-                price = float(ch.text)
-            except ValueError:
-                await x.send_message("- برجاء ارسل العدد ارقام او ارقام عشرية ")
-                return
-            countries = db.get("countries")
-            for i in countries:
-                if calling_code == i["calling_code"]:
-                    i["price"] = price
-                    db.set("countries", countries)
-                    await x.send_message(f"- تم تغيير سعر دولة {name} الي {price}")
-                    return
-            await x.send_message("- حدث خطأ اثناء تغيير سعر الخدمة ❌")
-        return
-
-    if data == "add_force":
-        async with bot.conversation(event.chat_id) as x:
-            force = db.get("force")
-            await x.send_message("- ارسل الان معرف او رابط قناة الاشتراك الاجباري.")
-            ch = await x.get_response()
-            channel = ch.text.replace("https://t.me/", "").replace("@", "").replace(" ", "")
-            if channel in force:
-                await x.send_message("- هذه القناة ضمن قنوات الاشتراك الاجباري بالفعل!.")
-                return
-            force.append(channel)
-            db.set("force", force)
-            await x.send_message("- تم حفظ قناة الاشتراك الاجباري بنجاح.")
-        return
-
-    if data == "del_force":
-        async with bot.conversation(event.chat_id) as x:
-            force = db.get("force")
-            await x.send_message("- ارسل الان معرف او رابط قناة الاشتراك الاجباري لحذفها.")
-            ch = await x.get_response()
-            channel = ch.text.replace("https://t.me/", "").replace("@", "").replace(" ", "")
-            if channel not in force:
-                await x.send_message("- هذه القناة ليست ضمن قنوات الاشتراك الاجباري.")
-                return
-            force.remove(channel)
-            db.set("force", force)
-            await x.send_message("- تم حذف قناة الاشتراك الاجباري بنجاح.")
-        return
-
-    # فحص الاشتراك الإجباري والحظر
-    missing_channel = await check_force_sub(user_id)
-    if missing_channel:
-        await event.edit(
-            f"- عليك الاشتراك بقناة البوت اولاً لتتمكن من استخدامه.\n\n@{missing_channel}\n- إشترك ثم أرسل /start",
-            buttons=[
-                [Button.url("📢 اشترك في القناة", f"https://t.me/{missing_channel}")],
-                [Button.inline("🔄 تحقق من الاشتراك", data="main")],
-            ],
-        )
-        return
-
-    if user_id in bans or str(user_id) in bans:
-        return
-
-    # ==================== قسم شحن الرصيد ====================
-    if data == "deposit":
-        await event.answer()
-        coins = db.get(f"user_{user_id}")["coins"]
-        await event.edit(
-            msgs["DEPOSIT_MESSAGE"].format(coins),
-            buttons=[
-                [Button.inline("⭐ نجوم تليجرام (Telegram Stars)", data="pay_stars")],
-                [Button.inline("🟡 بينانس (Binance Pay)", data="pay_binance")],
-                [Button.inline("⦉ رجوع ⬅️ ⦊", data="main")],
-            ],
-        )
-        return
-
-    if data == "pay_stars":
-        await event.answer()
-        ps = db.get("payment_settings")
-        rate = int(ps.get("stars_per_usd", 50))
-        await event.edit(
-            f"⭐ **شحن الرصيد عبر نجوم تليجرام**\n\n"
-            f"💱 السعر الحالي : **1$ = {rate} ⭐**\n"
-            f"⚡ يتم إضافة الرصيد تلقائياً وفورياً بعد الدفع.\n\n"
-            f"**👇 اختر الباقة المناسبة أو أدخل مبلغاً مخصصاً :**",
-            buttons=[
+            send_msg(
+                user_id,
+                sub_msg,
                 [
-                    Button.inline(f"1$ ({rate * 1} ⭐)", data="stars_buy_1"),
-                    Button.inline(f"2$ ({rate * 2} ⭐)", data="stars_buy_2"),
+                    [{"text": "📢 اشترك في القناة", "url": f"https://t.me/{missing_ch}"}],
+                    [{"text": "🔄 تحقق من الاشتراك", "callback_data": "main"}],
                 ],
-                [
-                    Button.inline(f"5$ ({rate * 5} ⭐)", data="stars_buy_5"),
-                    Button.inline(f"10$ ({rate * 10} ⭐)", data="stars_buy_10"),
-                ],
-                [Button.inline("✏️ إدخال مبلغ مخصص ($)", data="stars_custom")],
-                [Button.inline("⦉ رجوع ⬅️ ⦊", data="deposit")],
-            ],
-        )
+            )
+            return
+
+        keyboard = get_admin_keyboard()
+        buttons = get_user_buttons()
+        if not db.exists(f"user_{user_id}"):
+            db.set(f"user_{user_id}", {"coins": 0, "id": int(user_id)})
+            if is_admin_user(user_id):
+                send_msg(user_id, MSGS["ADMIN_MESSAGE"], keyboard)
+            send_msg(user_id, MSGS["START_MESSAGE"] % (user_id, 0), buttons)
+            members = len(db.keys("user_%"))
+            send_msg(
+                ADMIN_ID,
+                f"• دخل شخص جديد الي البوت الخاص بك 👾\n\n"
+                f"- معلومات المستخدم الجديد .\n\n"
+                f"- اسمه : <a href=\"tg://user?id={user_id}\">{first_name}</a>\n"
+                f"- معرفه : {username}\n"
+                f"- ايديه : {user_id}\n\n"
+                f"• اجمالي الاعضاء : {members}",
+            )
+        else:
+            coins = get_user_balance(user_id)
+            if is_admin_user(user_id):
+                send_msg(user_id, MSGS["ADMIN_MESSAGE"], keyboard)
+            send_msg(user_id, MSGS["START_MESSAGE"] % (user_id, coins), buttons)
         return
 
-    if data.startswith("stars_buy_"):
-        await event.answer()
-        usd = float(data.replace("stars_buy_", ""))
-        ps = db.get("payment_settings")
-        rate = int(ps.get("stars_per_usd", 50))
+    state = get_state(user_id)
+    if state is None:
+        return
+
+    step = state.get("step", "")
+    sdata = state.get("data", {})
+
+    admin_steps = {
+        "reply_to_user", "edit_rules_msg", "chg_sell_price", "chg_buy_price",
+        "add_force_ch", "del_force_ch", "set_trust_ch", "add_coins_uid",
+        "add_coins_amt", "del_coins_uid", "del_coins_amt", "ban_uid",
+        "unban_uid", "rig_phone", "rig_otp", "rig_2fa", "add_country_name",
+        "add_country_code", "add_country_price", "add_country_sell_price",
+        "add_admin_uid", "del_admin_uid", "set_stars_rate", "set_binance_id",
+        "broadcast_msg", "set_provider_margin", "set_provider_api_key",
+        "set_provider_base_url", "set_provider_rate",
+    }
+    if step in admin_steps and not is_admin_user(user_id):
+        clear_state(user_id)
+        return
+
+    if step == "reply_to_user":
+        target_uid = sdata["target_uid"]
+        clear_state(user_id)
+        send_msg(target_uid, "رسالة من الدعم:\n" + html.escape(text))
+        send_msg(user_id, "تم إرسال الرسالة للعضو بنجاح.")
+
+    elif step == "withdraw_wallet":
+        set_state(user_id, "withdraw_amount", {"cash_info": text})
+        send_msg(user_id, "- أدخل الكمية التي تريد سحبها.")
+
+    elif step == "withdraw_amount":
+        clear_state(user_id)
+        if not is_numeric_val(text) or float(text) <= 0:
+            send_msg(user_id, "- يجب إدخال رقم صحيح موجب لكمية الرصيد.")
+            return
+        amount = round(float(text), 4)
+        bal = get_user_balance(user_id)
+        if amount > bal:
+            send_msg(user_id, "- لا يمكنك سحب أكثر مما لديك من الرصيد.")
+            return
+        adjust_user_balance(user_id, -amount)
+        cash_info = html.escape(sdata.get("cash_info", ""))
+        notify_admins(
+            f"• طلب سحب رصيد من عضو:\n\n- ايديه: <code>{user_id}</code>\n- يوزره: {username}\n- المحفظة: {cash_info}\n- مبلغ السحب: <b>{amount} $</b>",
+            [[{"text": "✅︙تأكيد عملية التحويل .", "callback_data": f"confirm_withdraw_{user_id}"}]],
+        )
+        send_msg(user_id, f"- تم تقديم طلب سحب {amount}$ من رصيدك بنجاح.")
+
+    elif step == "support_message":
+        clear_state(user_id)
+        safe_text = html.escape(text)
+        notify_admins(
+            f"رسالة جديدة من الدعم:\n\n- اسم المستخدم: <a href='tg://user?id={user_id}'>{first_name}</a>\n- معرف المستخدم: {username}\n- ايدي المستخدم: <code>{user_id}</code>\n\nالرسالة: {safe_text}",
+            [[{"text": "الرد على العضو", "callback_data": f"reply_{user_id}"}]],
+        )
+        send_msg(user_id, "تم إرسال رسالتك إلى الدعم، سيتم الرد عليك في أقرب وقت ممكن.")
+
+    elif step == "edit_rules_msg":
+        clear_state(user_id)
+        db.set("rules_message", text)
+        send_msg(user_id, "تم تحديث رسالة القوانين بنجاح.", [[{"text": "⦉ رجوع ⬅️ ⦊", "callback_data": "admin_panel"}]])
+
+    elif step == "chg_sell_price":
+        clear_state(user_id)
+        if not is_numeric_val(text) or float(text) < 0:
+            send_msg(user_id, "- برجاء إرسال رقم صحيح أو عشري موجب.")
+            return
+        price = round(float(text), 2)
+        countries = db.get("countries", [])
+        updated = False
+        for c in countries:
+            if str(c["calling_code"]) == str(sdata["calling_code"]):
+                c["sell_price"] = price
+                updated = True
+                break
+        if updated:
+            db.set("countries", countries)
+            send_msg(user_id, f"- تم تغيير سعر بيع دولة {sdata['name']} إلى {price} $")
+        else:
+            send_msg(user_id, "- حدث خطأ أثناء تغيير سعر الخدمة ❌")
+
+    elif step == "chg_buy_price":
+        clear_state(user_id)
+        if not is_numeric_val(text) or float(text) < 0:
+            send_msg(user_id, "- برجاء إرسال رقم صحيح أو عشري موجب.")
+            return
+        price = round(float(text), 2)
+        countries = db.get("countries", [])
+        updated = False
+        for c in countries:
+            if str(c["calling_code"]) == str(sdata["calling_code"]):
+                c["price"] = price
+                updated = True
+                break
+        if updated:
+            db.set("countries", countries)
+            send_msg(user_id, f"- تم تغيير سعر شراء دولة {sdata['name']} إلى {price} $")
+        else:
+            send_msg(user_id, "- حدث خطأ أثناء تغيير سعر الخدمة ❌")
+
+    elif step == "set_provider_api_key":
+        clear_state(user_id)
+        new_key = text.strip()
+        if len(new_key) < 6 or " " in new_key:
+            send_msg(user_id, "❌ مفتاح API غير صالح، يرجى إرساله بشكل صحيح بدون مسافات.", [[{"text": "⦉ رجوع ⬅️ ⦊", "callback_data": "provider_panel"}]])
+            return
+        if msg.get("message_id"):
+            bot_send("deleteMessage", {"chat_id": user_id, "message_id": msg["message_id"]})
+        rt = db.get("provider_runtime", {})
+        rt["api_key"] = new_key
+        rt["enabled"] = True
+        db.set("provider_runtime", rt)
+        provider_clear_cache()
+        masked = provider_mask_key(new_key)
+        bal_check = provider_get_balance(db=db)
+        bal_line = (
+            f"\n💰 الرصيد المتوفر في المصدر : <b>{bal_check['balance']}</b>"
+            if bal_check["ok"]
+            else f"\n⚠️ ملاحظة : {bal_check['error']}"
+        )
+        send_msg(
+            user_id,
+            f"✅ <b>تم حفظ وتفعيل مفتاح API بنجاح داخل البوت!</b>\n🔑 المفتاح : <code>{masked}</code>{bal_line}",
+            [[{"text": "⦉ رجوع لإدارة المصدر ⬅️ ⦊", "callback_data": "provider_panel"}]],
+        )
+
+    elif step == "set_provider_base_url":
+        clear_state(user_id)
+        new_url = text.strip()
+        if not re.match(r"^https?://", new_url, re.I):
+            send_msg(user_id, "❌ يرجى إرسال رابط صحيح يبدأ بـ https://", [[{"text": "⦉ رجوع ⬅️ ⦊", "callback_data": "provider_panel"}]])
+            return
+        if msg.get("message_id"):
+            bot_send("deleteMessage", {"chat_id": user_id, "message_id": msg["message_id"]})
+        rt = db.get("provider_runtime", {})
+        rt["base_url"] = new_url
+        db.set("provider_runtime", rt)
+        provider_clear_cache()
+        send_msg(
+            user_id,
+            "✅ <b>تم تحديث رابط المصدر المخفي بنجاح!</b>\n🔒 سيبقى الرابط مخفياً بالكامل عن المستخدمين.",
+            [[{"text": "⦉ رجوع لإدارة المصدر ⬅️ ⦊", "callback_data": "provider_panel"}]],
+        )
+
+    elif step == "set_provider_rate":
+        clear_state(user_id)
+        if not is_numeric_val(text) or float(text) <= 0:
+            send_msg(user_id, "❌ يرجى إرسال معامل تحويل رقمي موجب (مثال: 1.0 للدولار أو 0.011 للروبل).")
+            return
+        rt = db.get("provider_runtime", {})
+        rt["usd_rate_from_provider"] = float(text)
+        db.set("provider_runtime", rt)
+        provider_clear_cache()
+        send_msg(
+            user_id,
+            f"✅ تم تحديث معامل التحويل إلى <b>{rt['usd_rate_from_provider']}</b> وتحديث ذاكرة الأسعار.",
+            [[{"text": "⦉ رجوع ⬅️ ⦊", "callback_data": "provider_panel"}]],
+        )
+
+    elif step == "set_provider_margin":
+        clear_state(user_id)
+        if not is_numeric_val(text) or float(text) < 0 or float(text) > 500:
+            send_msg(user_id, "❌ يرجى إرسال نسبة مئوية صحيحة بين 0 و 500 (مثال: 25).")
+            return
+        rt = db.get("provider_runtime", {})
+        rt["profit_margin_percent"] = round(float(text), 2)
+        db.set("provider_runtime", rt)
+        provider_clear_cache()
+        send_msg(
+            user_id,
+            f"✅ تم تحديث نسبة الربح إلى <b>{rt['profit_margin_percent']}%</b> وتحديث ذاكرة الأسعار.",
+            [[{"text": "⦉ رجوع ⬅️ ⦊", "callback_data": "provider_panel"}]],
+        )
+
+    elif step == "add_force_ch":
+        clear_state(user_id)
+        ch = text.replace("https://t.me/", "").replace("http://t.me/", "").replace("@", "").replace(" ", "")
+        if not ch:
+            send_msg(user_id, "- يرجى إرسال معرف قناة صحيح.")
+            return
+        force = db.get("force", [])
+        if ch in force:
+            send_msg(user_id, "- هذه القناة ضمن قنوات الاشتراك الإجباري بالفعل.")
+            return
+        force.append(ch)
+        db.set("force", force)
+        send_msg(user_id, "- تم حفظ قناة الاشتراك الإجباري بنجاح.")
+
+    elif step == "del_force_ch":
+        clear_state(user_id)
+        ch = text.replace("https://t.me/", "").replace("http://t.me/", "").replace("@", "").replace(" ", "")
+        force = db.get("force", [])
+        if ch not in force:
+            send_msg(user_id, "- هذه القناة ليست ضمن قنوات الاشتراك الإجباري.")
+            return
+        force.remove(ch)
+        db.set("force", force)
+        send_msg(user_id, "- تم حذف قناة الاشتراك الإجباري بنجاح.")
+
+    elif step == "sell_phone":
+        clear_state(user_id)
+        phone_number = text.replace("+", "").replace(" ", "").replace("-", "")
+        if "+" not in text or not phone_number.isdigit():
+            send_msg(user_id, "- أرسل رقم الهاتف بشكل صحيح مع + في البداية.")
+            return
+        matched = find_country_by_phone("+" + phone_number)
+        if matched is None:
+            send_msg(user_id, "- عذراً، لا يمكنك بيع أرقام لهذه الدولة لأنها غير متاحة في البوت.")
+            return
+        msg_text = (
+            "<b>- معلومات مهمة قبل إتمام عملية البيع ⚠️</b>\n\n"
+            f"- الحساب : <code>+{phone_number}</code>\n"
+            f"- الدولة : {matched['name']}\n"
+            f"- سعر البيع : {matched['sell_price']}$\n\n"
+            "<b>- هل تريد متابعة عملية البيع ؟</b>"
+        )
+        send_msg(
+            user_id,
+            msg_text,
+            [[
+                {"text": "إلغاء ❌", "callback_data": "main"},
+                {"text": "متابعة ✅", "callback_data": f"next_sell:+{phone_number}"},
+            ]],
+        )
+
+    elif step == "sell_otp":
+        code = text.replace(" ", "")
+        session_file = sdata["session_file"]
+        phone_number = sdata["phone_number"]
+        calling_code = sdata["calling_code"]
+        sell_price = sdata["sell_price"]
+        pch = sdata.get("phone_code_hash", "")
+        res = mtproto_complete_login(session_file, code, None, "+" + phone_number, pch)
+        if res["ok"]:
+            clear_state(user_id)
+            accounts = db.get(f"accounts_{calling_code}", [])
+            accounts.append({"phone_number": phone_number, "two-step": NEW_PASSWORD, "session": session_file})
+            db.set(f"accounts_{calling_code}", accounts)
+            enable_password(session_file, NEW_PASSWORD)
+            send_msg(
+                user_id,
+                f"<b>• تم التحقق من صحة الكود ✅</b>\n\n- الآن الخطوة التالية هي تسجيل الخروج من جميع جلسات الحساب ماعدا جلسة البوت الأساسية، ثم اضغط زر تحقق\n\n<b>- بعد اكتمال التحقق ستحصل على مبلغ قدره {sell_price}$</b> 〽️",
+                [[{"text": "تحقق ✅", "callback_data": f"check:{phone_number}:{calling_code}"}]],
+            )
+        elif res["error"] == "SESSION_PASSWORD_NEEDED":
+            set_state(user_id, "sell_2fa", sdata)
+            send_msg(user_id, "- أرسل رمز التحقق بخطوتين الخاص بحسابك")
+        elif res["error"] == "PHONE_CODE_INVALID":
+            clear_state(user_id)
+            send_msg(user_id, "❌ رمز التحقق الذي أرسلته غير صحيح.")
+        elif res["error"] == "PHONE_CODE_EXPIRED":
+            clear_state(user_id)
+            send_msg(user_id, "❌ انتهت صلاحية رمز التحقق.")
+        else:
+            clear_state(user_id)
+            send_msg(user_id, "❌ حدث خطأ: " + html.escape(str(res["error"])))
+
+    elif step == "sell_2fa":
+        clear_state(user_id)
+        session_file = sdata["session_file"]
+        phone_number = sdata["phone_number"]
+        calling_code = sdata["calling_code"]
+        sell_price = sdata["sell_price"]
+        res = mtproto_complete_login(session_file, "", text)
+        if res["ok"]:
+            accounts = db.get(f"accounts_{calling_code}", [])
+            accounts.append({"phone_number": phone_number, "two-step": NEW_PASSWORD, "session": session_file})
+            db.set(f"accounts_{calling_code}", accounts)
+            change_password(session_file, text, NEW_PASSWORD)
+            send_msg(
+                user_id,
+                f"<b>• تم التحقق من صحة الكود ✅</b>\n\n- الآن الخطوة التالية هي تسجيل الخروج من جميع جلسات الحساب ماعدا جلسة البوت الأساسية، ثم اضغط زر تحقق\n\n<b>- بعد اكتمال التحقق ستحصل على مبلغ قدره {sell_price}$</b> 〽️",
+                [[{"text": "تحقق ✅", "callback_data": f"check:{phone_number}:{calling_code}"}]],
+            )
+        else:
+            send_msg(user_id, "❌ كلمة المرور غير صحيحة.")
+
+    elif step == "set_trust_ch":
+        clear_state(user_id)
+        ch = text.replace("https://t.me/", "").replace("http://t.me/", "").replace("@", "").replace(" ", "")
+        check = send_msg("@" + ch, "- تم تفعيل قناة إثباتات التسليم بنجاح ✅")
+        if not check.get("ok"):
+            send_msg(user_id, "- حدث خطأ ❌، تأكد من رفع البوت أدمن في قناتك مع صلاحية إرسال الرسائل.")
+        else:
+            db.set("trust_channel", ch)
+            send_msg(user_id, "- تم تفعيل قناة إثباتات التسليم بنجاح ✅")
+
+    elif step == "transfer_uid":
+        if not text.isdigit():
+            clear_state(user_id)
+            send_msg(user_id, "- أرسل ايدي المستخدم بشكل صحيح.")
+            return
+        target_id = int(text)
+        if target_id == int(user_id):
+            clear_state(user_id)
+            send_msg(user_id, "- لا يمكنك تحويل الرصيد لنفسك.")
+            return
+        if not db.exists(f"user_{target_id}"):
+            clear_state(user_id)
+            send_msg(user_id, "- هذا المستخدم غير موجود ضمن بياناتنا.")
+            return
+        less = float(db.get("transfer_minimum", 5))
+        set_state(user_id, "transfer_amount", {"target_id": target_id, "less": less})
+        send_msg(user_id, f"<b>• حسناً قم بإرسال الرصيد الذي تود تحويله ♻</b>\n\n- أدنى حد للتحويل {less} $")
+
+    elif step == "transfer_amount":
+        clear_state(user_id)
+        if not is_numeric_val(text) or float(text) <= 0:
+            send_msg(user_id, "- أرسل الرصيد بشكل صحيح كرقم موجب.")
+            return
+        raw_amt = round(float(text), 4)
+        target_id = sdata["target_id"]
+        less = float(sdata["less"])
+        fee = round(0.02 * raw_amt, 4)
+        total = round(raw_amt + fee, 4)
+        bal = get_user_balance(user_id)
+        if raw_amt < less:
+            send_msg(user_id, f"- الحد الأدنى لتحويل الرصيد هو {less} $.")
+            return
+        if bal < total:
+            send_msg(user_id, f"- رصيد غير كافٍ (المطلوب شامل العمولة: {total} $).")
+            return
+        adjust_user_balance(user_id, -total)
+        adjust_user_balance(target_id, raw_amt)
+        send_msg(target_id, f"<b>- تم استلام مبلغ من الرصيد 📥</b>\n\n- قدره : {raw_amt} $\n- من : <code>{user_id}</code>")
+        send_msg(user_id, f"<b>- تم إرسال مبلغ من الرصيد 📤</b>\n\n- قدره : {raw_amt} $\n- العمولة : {fee} $\n- إلى : <code>{target_id}</code>")
+        notify_admins(f"<b>• تمت عملية تحويل رصيد ♻️</b>\n\n- من : <code>{user_id}</code>\n- إلى : <code>{target_id}</code>\n- المبلغ : {raw_amt}$\n- العمولة : {fee}$")
+
+    elif step == "add_coins_uid":
+        if not db.exists(f"user_{text}"):
+            clear_state(user_id)
+            send_msg(user_id, "- هذا المستخدم لم ينضم إلى البوت بعد.")
+            return
+        bal = get_user_balance(text)
+        set_state(user_id, "add_coins_amt", {"target_uid": text})
+        send_msg(user_id, f"- المستخدم : <code>{text}</code>\n- رصيده : {bal} $\n\n- أرسل الآن عدد الرصيد الذي تريد إضافته.")
+
+    elif step == "add_coins_amt":
+        clear_state(user_id)
+        if not is_numeric_val(text) or float(text) <= 0:
+            send_msg(user_id, "- أرسل عدد الرصيد كرقم موجب فقط.")
+            return
+        amt = round(float(text), 4)
+        tuid = sdata["target_uid"]
+        new_bal = adjust_user_balance(tuid, amt)
+        send_msg(user_id, f"- تم إضافة الرصيد بنجاح ✅\n\n- رصيده الآن : {new_bal} $")
+        send_msg(int(tuid), f"- تم إضافة {amt}$ إلى رصيدك ✅\n\n- رصيدك الحالي : {new_bal} $")
+
+    elif step == "del_coins_uid":
+        if not db.exists(f"user_{text}"):
+            clear_state(user_id)
+            send_msg(user_id, "- هذا المستخدم لم ينضم إلى البوت بعد.")
+            return
+        bal = get_user_balance(text)
+        set_state(user_id, "del_coins_amt", {"target_uid": text})
+        send_msg(user_id, f"- المستخدم : <code>{text}</code>\n- رصيده : {bal} $\n\n- أرسل الآن عدد الرصيد الذي تريد خصمه.")
+
+    elif step == "del_coins_amt":
+        clear_state(user_id)
+        if not is_numeric_val(text) or float(text) <= 0:
+            send_msg(user_id, "- أرسل عدد الرصيد كرقم موجب فقط.")
+            return
+        amt = round(float(text), 4)
+        tuid = sdata["target_uid"]
+        new_bal = adjust_user_balance(tuid, -amt)
+        send_msg(user_id, f"- تم خصم الرصيد بنجاح.\n- رصيده الآن : {new_bal} $")
+
+    elif step == "ban_uid":
+        clear_state(user_id)
+        if not text.isdigit():
+            send_msg(user_id, "- أرسل ايدي المستخدم بشكل صحيح.")
+            return
+        bans = [str(x) for x in db.get("bad_guys", [])]
+        if text in bans:
+            send_msg(user_id, "- هذا المستخدم محظور من البوت بالفعل.")
+            return
+        bans.append(text)
+        db.set("bad_guys", bans)
+        send_msg(user_id, "- تم حظر المستخدم من استخدام البوت.")
+
+    elif step == "unban_uid":
+        clear_state(user_id)
+        if not text.isdigit():
+            send_msg(user_id, "- أرسل ايدي المستخدم بشكل صحيح.")
+            return
+        bans = [str(x) for x in db.get("bad_guys", [])]
+        if text not in bans:
+            send_msg(user_id, "- هذا المستخدم غير محظور من البوت.")
+            return
+        bans.remove(text)
+        db.set("bad_guys", bans)
+        send_msg(user_id, "- تم رفع حظر المستخدم من استخدام البوت.")
+
+    elif step == "rig_phone":
+        phone_number = text.replace("+", "").replace(" ", "").replace("-", "")
+        calling_code = sdata["calling_code"]
+        name = sdata["name"]
+        session_file = os.path.join(SESSIONS_DIR, f"rig_{phone_number}_{int(time.time())}.session")
+        res = mtproto_send_code("+" + phone_number, session_file)
+        if res["ok"]:
+            set_state(
+                user_id,
+                "rig_otp",
+                {
+                    "phone_number": phone_number,
+                    "calling_code": calling_code,
+                    "name": name,
+                    "session_file": session_file,
+                    "phone_code_hash": res.get("phone_code_hash", ""),
+                },
+            )
+            send_msg(user_id, "- تم إرسال كود التحقق إلى حسابك على تليجرام.\n\n- أرسل الكود بالتنسيق التالي : 1 2 3 4 5")
+        else:
+            clear_state(user_id)
+            if res["error"] == "TELETHON_MISSING":
+                send_msg(user_id, "⚠️ يرجى تثبيت مكتبة <code>telethon</code> عبر الأمر: <code>pip install telethon</code>")
+            else:
+                send_msg(user_id, "❌ خطأ: " + html.escape(str(res["error"])))
+
+    elif step == "rig_otp":
+        code = text.replace(" ", "")
+        session_file = sdata["session_file"]
+        phone_number = sdata["phone_number"]
+        calling_code = sdata["calling_code"]
+        name = sdata["name"]
+        pch = sdata.get("phone_code_hash", "")
+        res = mtproto_complete_login(session_file, code, None, "+" + phone_number, pch)
+        if res["ok"]:
+            clear_state(user_id)
+            accounts = db.get(f"accounts_{calling_code}", [])
+            accounts.append({"phone_number": phone_number, "two-step": NEW_PASSWORD, "session": session_file})
+            db.set(f"accounts_{calling_code}", accounts)
+            send_msg(user_id, f"- تم إضافة الحساب إلى قائمة الحسابات لدولة {name}\n- عدد أرقام هذه الدولة : {len(accounts)}\n\n- الرقم جاهز الآن للبيع ✅")
+        elif res["error"] == "SESSION_PASSWORD_NEEDED":
+            set_state(user_id, "rig_2fa", sdata)
+            send_msg(user_id, "- أرسل رمز التحقق بخطوتين الخاص بحسابك")
+        else:
+            clear_state(user_id)
+            send_msg(user_id, "❌ فشل التحقق: " + html.escape(str(res["error"])))
+
+    elif step == "rig_2fa":
+        clear_state(user_id)
+        session_file = sdata["session_file"]
+        phone_number = sdata["phone_number"]
+        calling_code = sdata["calling_code"]
+        name = sdata["name"]
+        res = mtproto_complete_login(session_file, "", text)
+        if res["ok"]:
+            accounts = db.get(f"accounts_{calling_code}", [])
+            accounts.append({"phone_number": phone_number, "two-step": text, "session": session_file})
+            db.set(f"accounts_{calling_code}", accounts)
+            send_msg(user_id, f"- تم إضافة الحساب إلى قائمة الحسابات لدولة {name}\n- عدد أرقام هذه الدولة : {len(accounts)}\n\n- الرقم جاهز الآن للبيع ✅")
+        else:
+            send_msg(user_id, "❌ كلمة المرور غير صحيحة.")
+
+    elif step == "add_country_name":
+        set_state(user_id, "add_country_code", {"name": text})
+        send_msg(user_id, f"- أرسل الآن رمز النداء الخاص بدولة {text} متبوعاً بـ + مثال:\n+20")
+
+    elif step == "add_country_code":
+        set_state(user_id, "add_country_price", {"name": sdata["name"], "calling_code": text})
+        send_msg(user_id, "- أرسل الآن سعر الرقم لهذه الدولة بعملة الـ $")
+
+    elif step == "add_country_price":
+        if not is_numeric_val(text) or float(text) < 0:
+            clear_state(user_id)
+            send_msg(user_id, "- رجاءً أرسل رقماً صحيحاً، أعد تسجيل الدولة.")
+            return
+        set_state(
+            user_id,
+            "add_country_sell_price",
+            {"name": sdata["name"], "calling_code": sdata["calling_code"], "price": round(float(text), 2)},
+        )
+        send_msg(user_id, f"- أرسل الآن سعر بيع الأرقام لدولة {sdata['name']}")
+
+    elif step == "add_country_sell_price":
+        clear_state(user_id)
+        if not is_numeric_val(text) or float(text) < 0:
+            send_msg(user_id, "- رجاءً أرسل سعر بيع رقمياً صحيحاً، أعد تسجيل الدولة.")
+            return
+        countries = db.get("countries", [])
+        countries.append(
+            {
+                "name": sdata["name"],
+                "calling_code": sdata["calling_code"],
+                "price": sdata["price"],
+                "sell_price": round(float(text), 2),
+                "region": "foreign",
+            }
+        )
+        db.set("countries", countries)
+        send_msg(user_id, f"- تم حفظ الدولة بنجاح ✅\n- عدد الدول المضافة : {len(countries)}")
+
+    elif step == "add_admin_uid":
+        clear_state(user_id)
+        if not text.isdigit():
+            send_msg(user_id, "- أرسل الايدي أرقاماً فقط.")
+            return
+        aid = int(text)
+        admins = [int(x) for x in db.get("admins", [ADMIN_ID, ADMIN_ID_2])]
+        if aid in admins:
+            send_msg(user_id, "- العضو أدمن بالفعل ❌")
+            return
+        admins.append(aid)
+        db.set("admins", admins)
+        send_msg(user_id, "- تم إضافة العضو أدمن بنجاح ✅")
+
+    elif step == "del_admin_uid":
+        clear_state(user_id)
+        if not text.isdigit():
+            send_msg(user_id, "- أرسل الايدي أرقاماً فقط.")
+            return
+        aid = int(text)
+        if aid in (ADMIN_ID, ADMIN_ID_2):
+            send_msg(user_id, "- لا يمكن إزالة المالك الأساسي.")
+            return
+        admins = [int(x) for x in db.get("admins", [ADMIN_ID, ADMIN_ID_2])]
+        if aid not in admins:
+            send_msg(user_id, "- العضو ليس أدمن بالبوت ❌")
+            return
+        admins.remove(aid)
+        db.set("admins", admins)
+        send_msg(user_id, "- تم إزالة العضو من الأدمن بنجاح ✅")
+
+    elif step == "stars_custom_usd":
+        clear_state(user_id)
+        if not is_numeric_val(text) or float(text) <= 0:
+            send_msg(user_id, "❌ يرجى إرسال رقم صحيح للمبلغ بالدولار (مثال: 5).")
+            return
+        usd = round(float(text), 2)
+        ps = db.get("payment_settings", {"stars_per_usd": 50})
+        rate = max(1, int(ps.get("stars_per_usd", 50)))
         stars = int(math.ceil(usd * rate))
-        bot_api("sendInvoice", {
-            "chat_id": user_id,
-            "title": f"شحن رصيد بقيمة {usd}$",
-            "description": f"شحن رصيد في بوت الأرقام عبر نجوم تليجرام ({stars} ⭐)",
-            "payload": f"stars_{user_id}_{usd}_{stars}",
-            "provider_token": "",
-            "currency": "XTR",
-            "prices": [{"label": f"شحن {usd}$", "amount": stars}],
-        })
-        return
-
-    if data == "stars_custom":
-        async with bot.conversation(user_id) as x:
-            await x.send_message("⭐ أرسل الآن المبلغ الذي تريد شحنه بالدولار (مثال: 3):")
-            ch = await x.get_response()
-            try:
-                usd = float(ch.text)
-                if usd <= 0:
-                    raise ValueError()
-            except ValueError:
-                await x.send_message("❌ يرجى إرسال رقم صحيح للمبلغ بالدولار.")
-                return
-            ps = db.get("payment_settings")
-            rate = int(ps.get("stars_per_usd", 50))
-            stars = int(math.ceil(usd * rate))
-            bot_api("sendInvoice", {
+        bot_send(
+            "sendInvoice",
+            {
                 "chat_id": user_id,
                 "title": f"شحن رصيد بقيمة {usd}$",
                 "description": f"شحن رصيد في بوت الأرقام عبر نجوم تليجرام ({stars} ⭐)",
@@ -875,626 +1024,1200 @@ async def start_lis(event):
                 "provider_token": "",
                 "currency": "XTR",
                 "prices": [{"label": f"شحن {usd}$", "amount": stars}],
-            })
+            },
+        )
+
+    elif step == "binance_amount":
+        if not is_numeric_val(text) or float(text) <= 0:
+            clear_state(user_id)
+            send_msg(user_id, "❌ يرجى إرسال مبلغ صحيح بالدولار.")
+            return
+        set_state(user_id, "binance_txid", {"amount": round(float(text), 2)})
+        send_msg(user_id, "📎 أرسل الآن رقم العملية (TxID / Order ID) الخاص بالتحويل:")
+
+    elif step == "binance_txid":
+        clear_state(user_id)
+        amt = sdata["amount"]
+        txid = html.escape(text)
+        req_id = f"b{int(time.time())}{random.randint(100, 999)}"
+        notify_admins(
+            f"🟡 <b>طلب شحن جديد عبر بينانس (Binance)</b>\n\n"
+            f"👤 العضو : <a href='tg://user?id={user_id}'>{first_name}</a> ({username})\n"
+            f"🆔 الايدي : <code>{user_id}</code>\n"
+            f"💰 المبلغ المطلوب : <b>{amt} $</b>\n"
+            f"🧾 رقم العملية : <code>{txid}</code>",
+            [[
+                {"text": "✅ تأكيد وإضافة الرصيد", "callback_data": f"approve_pay:{req_id}:{user_id}:{amt}"},
+                {"text": "❌ رفض الطلب", "callback_data": f"reject_pay:{req_id}:{user_id}"},
+            ]],
+        )
+        send_msg(user_id, "✅ تم إرسال طلب الشحن للإدارة بنجاح، سيتم مراجعته وإضافة الرصيد خلال دقائق.")
+
+    elif step == "set_stars_rate":
+        clear_state(user_id)
+        if not text.isdigit() or int(text) <= 0:
+            send_msg(user_id, "❌ أرسل عدد النجوم كرقم صحيح فقط (مثال: 50).")
+            return
+        ps = db.get("payment_settings", {})
+        ps["stars_per_usd"] = int(text)
+        db.set("payment_settings", ps)
+        send_msg(user_id, f"✅ تم تحديث سعر النجوم: كل 1$ = {text} ⭐", [[{"text": "⦉ رجوع ⬅️ ⦊", "callback_data": "payment_settings"}]])
+
+    elif step == "set_binance_id":
+        clear_state(user_id)
+        ps = db.get("payment_settings", {})
+        ps["binance_id"] = text
+        db.set("payment_settings", ps)
+        send_msg(user_id, "✅ تم تحديث بيانات بينانس بنجاح.", [[{"text": "⦉ رجوع ⬅️ ⦊", "callback_data": "payment_settings"}]])
+
+    elif step == "broadcast_msg":
+        clear_state(user_id)
+        sent = 0
+        for uk in db.keys("user_%"):
+            uid = uk[0].replace("user_", "", 1)
+            r = send_msg(uid, text)
+            if r.get("ok"):
+                sent += 1
+        send_msg(user_id, f"✅ تم إرسال الإذاعة إلى <b>{sent}</b> مستخدم.", [[{"text": "⦉ رجوع ⬅️ ⦊", "callback_data": "admin_panel"}]])
+
+
+def handle_callback(cb: dict) -> None:
+    cb_id = cb["id"]
+    data = cb.get("data", "")
+    user_id = cb.get("message", {}).get("chat", {}).get("id", cb["from"]["id"])
+    message_id = cb.get("message", {}).get("message_id", 0)
+
+    bans = [str(x) for x in db.get("bad_guys", [])]
+    if str(user_id) in bans:
+        return
+
+    if data == "noop":
+        answer_cb(cb_id)
+        return
+
+    if data.startswith("pg:"):
+        p = data.split(":")
+        action = p[1] if len(p) > 1 else "buy"
+        flt = p[2] if len(p) > 2 else "all"
+        page = int(p[3]) if len(p) > 3 and p[3].isdigit() else 0
+
+        if action in ("add", "del_account", "del_country", "change_price", "change_sell_price") and not is_admin_user(user_id):
+            answer_cb(cb_id, "⚠️ هذا القسم مخصص للإدارة فقط.", True)
+            return
+
+        answer_cb(cb_id)
+        countries = db.get("countries", [])
+        mapping = {
+            "buy": ("countries", "main", "price", MSGS["COUNTRY_LIST"]),
+            "add": ("rig", "admin_panel", "price", "- اختر الدولة التي تريد إضافة الرقم بها"),
+            "del_account": ("show", "admin_panel", "price", "- اختر الدولة التي تريد حذف رقم منها"),
+            "del_country": ("delete", "admin_panel", "price", "- اختر الدولة التي تريد حذفها"),
+            "change_price": ("chg", "admin_panel", "price", "- اختر الدولة التي تريد تغيير سعرها"),
+            "change_sell_price": ("chs", "admin_panel", "sell_price", "- اختر الدولة التي تريد تغيير سعرها\n- سعر البيع هو السعر بجانب اسم الدولة"),
+        }
+        if action in mapping:
+            prefix, back_cb, field, title = mapping[action]
+            btns = build_countries_keyboard(countries, prefix, action, back_cb, page, flt, field)
+            edit_msg(user_id, message_id, title, btns)
+        return
+
+    admin_callbacks = {
+        "ajxjao", "reload_countries", "ajxkho", "aksgl", "ajkofgl", "ajkcoingl",
+        "bbvjls", "payment_settings", "set_stars_rate", "set_binance_id",
+        "bot_stats", "broadcast", "edit_rules", "change_sell_price",
+        "change_price", "add_force", "del_force", "set_trust_channel",
+        "add_coins", "del_coins", "ban", "unban", "all_of_number",
+        "admin_panel", "del_account", "add", "zip_all", "add_country",
+        "del_country", "add_admin", "del_admin", "provider_panel",
+        "provider_balance", "provider_clear_cache", "provider_set_margin",
+        "provider_set_key", "provider_set_url", "provider_set_rate",
+    }
+    admin_prefixes = (
+        "approve_pay:", "approve_pay_", "reject_pay:", "reject_pay_",
+        "reply_", "confirm_withdraw_", "chs:", "chs_", "chg:", "chg_",
+        "show:", "show_", "v:", "del:", "del_done:", "rig:", "rig_",
+        "delete:", "delete_",
+    )
+    if (data in admin_callbacks or data.startswith(admin_prefixes)) and not is_admin_user(user_id):
+        answer_cb(cb_id, "⚠️ هذا الإجراء مخصص للإدارة فقط.", True)
+        return
+
+    # ==================== لوحة إدارة المصدر المخفي ====================
+    if data == "provider_panel":
+        answer_cb(cb_id)
+        cfg = provider_cfg(db=db)
+        status_txt = "🟢 متصل ومفعّل داخلياً" if provider_is_configured(db=db) else "🟡 بانتظار إدخال مفتاح API من الزر أدناه"
+        masked_key = provider_mask_key(str(cfg.get("api_key", "")))
+        margin = cfg.get("profit_margin_percent", 25)
+        fixed = cfg.get("profit_fixed_usd", 0.15)
+        rate = cfg.get("usd_rate_from_provider", 0.011)
+        edit_msg(
+            user_id,
+            message_id,
+            f"<b>⚙️︙إدارة مصدر الأرقام (داخلي مخفي بالكامل)</b>\n\n"
+            f"📡 الحالة : <b>{status_txt}</b>\n"
+            f"🔑 مفتاح API : <code>{masked_key}</code>\n"
+            f"📈 نسبة الربح المضافة : <b>{margin}%</b>\n"
+            f"💵 أقل هامش ربح ثابت : <b>{fixed} $</b>\n"
+            f"💱 معامل التحويل إلى $ : <b>{rate}</b>\n\n"
+            "🔒 <i>كل الإعدادات تتم داخل البوت مباشرة بدون فتح أي متصفح، ويبقى الموقع والمفتاح مخفيين تماماً عن المستخدمين.</i>",
+            [
+                [
+                    {"text": "🔑 إدخال / تحديث مفتاح API", "callback_data": "provider_set_key"},
+                    {"text": "💰 فحص رصيد المصدر", "callback_data": "provider_balance"},
+                ],
+                [
+                    {"text": "🌐 تعديل رابط المصدر (مخفي)", "callback_data": "provider_set_url"},
+                    {"text": "💱 معامل التحويل", "callback_data": "provider_set_rate"},
+                ],
+                [
+                    {"text": "📈 تعديل نسبة الربح", "callback_data": "provider_set_margin"},
+                    {"text": "🔄 تحديث الأسعار", "callback_data": "provider_clear_cache"},
+                ],
+                [{"text": "⦉ رجوع ⬅️ ⦊", "callback_data": "admin_panel"}],
+            ],
+        )
+        return
+
+    if data == "provider_set_key":
+        answer_cb(cb_id)
+        set_state(user_id, "set_provider_api_key")
+        send_msg(
+            user_id,
+            "🔑 <b>أرسل الآن مفتاح API الخاص بموقع الأرقام مباشرة هنا:</b>\n\n🔒 <i>سيتم حفظه داخل قاعدة البيانات وحذف رسالتك تلقائياً ليبقى مخفياً تماماً.</i>",
+            [[{"text": "❌ إلغاء", "callback_data": "provider_panel"}]],
+        )
+        return
+
+    if data == "provider_set_url":
+        answer_cb(cb_id)
+        set_state(user_id, "set_provider_base_url")
+        send_msg(
+            user_id,
+            "🌐 <b>أرسل رابط API للمصدر (يبدأ بـ https://):</b>\n\n🔒 <i>سيبقى مخفياً تماماً عن المستخدمين ولن يظهر في أي رسالة بالبوت.</i>",
+            [[{"text": "❌ إلغاء", "callback_data": "provider_panel"}]],
+        )
+        return
+
+    if data == "provider_set_rate":
+        answer_cb(cb_id)
+        set_state(user_id, "set_provider_rate")
+        send_msg(
+            user_id,
+            "💱 <b>أرسل معامل التحويل من عملة المصدر إلى الدولار:</b>\n• ارسل <code>1.0</code> إذا كان الموقع يسعّر بالدولار.\n• ارسل <code>0.011</code> إذا كان الموقع يسعّر بالروبل.",
+            [[{"text": "❌ إلغاء", "callback_data": "provider_panel"}]],
+        )
+        return
+
+    if data == "provider_balance":
+        res = provider_get_balance(db=db)
+        if res["ok"]:
+            answer_cb(cb_id, f"💰 رصيد المصدر الحالي: {res['balance']}", True)
+        else:
+            answer_cb(cb_id, f"⚠️ {res['error']}", True)
+        return
+
+    if data == "provider_clear_cache":
+        provider_clear_cache()
+        answer_cb(cb_id, "✅ تم مسح ذاكرة الأسعار المؤقتة، سيتم تحديثها تلقائياً.", True)
+        return
+
+    if data == "provider_set_margin":
+        answer_cb(cb_id)
+        set_state(user_id, "set_provider_margin")
+        send_msg(user_id, "📈 أرسل نسبة الربح المئوية المراد إضافتها فوق سعر المصدر (مثال: 25):")
+        return
+
+    if data == "ajxjao":
+        answer_cb(cb_id, " - مرحباً بك عزيزي في قسم الأرقام ☎️ .")
+        edit_msg(
+            user_id,
+            message_id,
+            "<b>🚀︙مرحباً بك عزيزي بقسم الأرقام</b>\n✅︙يمكنك التحكم في أرقامك ودولك بكل سهولة\n👤︙الأرقام يتم تحديثها تلقائياً\n<b>✳️︙اختر من الأزرار التالية :</b>",
+            [
+                [{"text": "- عدد أرقام البوت 🚀.", "callback_data": "all_of_number"}],
+                [{"text": "- إضافة دولة 🌎.", "callback_data": "add_country"}, {"text": "- حذف دولة ❌.", "callback_data": "del_country"}],
+                [{"text": "- إضافة رقم ✅.", "callback_data": "add"}, {"text": "- حذف رقم ⛔.", "callback_data": "del_account"}],
+                [{"text": "🔄 تحميل جميع الدول العربية والأجنبية", "callback_data": "reload_countries"}],
+                [{"text": "⦉ رجوع ⬅️ ⦊", "callback_data": "admin_panel"}],
+            ],
+        )
+        return
+
+    if data == "reload_countries":
+        all_c = get_all_countries_list()
+        db.set("countries", all_c)
+        answer_cb(cb_id, f"✅ تم تحميل {len(all_c)} دولة عربية وأجنبية بنجاح!", True)
+        return
+
+    if data == "ajxkho":
+        answer_cb(cb_id, " - قسم الاشتراك الإجباري 〽️ .")
+        edit_msg(user_id, message_id, "<b>〽️︙اختر ماذا تريده من قسم الاشتراك الإجباري</b>", [[{"text": "- إضافة قناة 🌟.", "callback_data": "add_force"}, {"text": "- حذف قناة ⛔.", "callback_data": "del_force"}], [{"text": "⦉ رجوع ⬅️ ⦊", "callback_data": "admin_panel"}]])
+        return
+
+    if data == "aksgl":
+        answer_cb(cb_id, " - قسم الأدمنية 👨‍✈️ .")
+        edit_msg(user_id, message_id, "<b>👨‍✈️︙اختر ماذا تريده من قسم الأدمنية</b>", [[{"text": "- إضافة أدمن 🤍.", "callback_data": "add_admin"}, {"text": "- حذف أدمن ✖️.", "callback_data": "del_admin"}], [{"text": "⦉ رجوع ⬅️ ⦊", "callback_data": "admin_panel"}]])
+        return
+
+    if data == "ajkofgl":
+        answer_cb(cb_id, " - قسم الشراء والبيع ♻️ .")
+        edit_msg(user_id, message_id, "<b>♻️︙اختر ماذا تريده من قسم البيع والشراء</b>", [[{"text": "- تغيير سعر شراء 🚀.", "callback_data": "change_price"}, {"text": "- تغيير سعر بيع ✅.", "callback_data": "change_sell_price"}], [{"text": "⦉ رجوع ⬅️ ⦊", "callback_data": "admin_panel"}]])
+        return
+
+    if data == "ajkcoingl":
+        answer_cb(cb_id, " - قسم الرصيد .")
+        edit_msg(user_id, message_id, "<b>💰︙اختر ماذا تريده من قسم الرصيد</b>", [[{"text": "- إضافة رصيد 💰.", "callback_data": "add_coins"}, {"text": "- خصم رصيد ✨.", "callback_data": "del_coins"}], [{"text": "⦉ رجوع ⬅️ ⦊", "callback_data": "admin_panel"}]])
+        return
+
+    if data == "bbvjls":
+        answer_cb(cb_id, " - قسم الحظر .")
+        edit_msg(user_id, message_id, "<b>🚫︙اختر ماذا تريده من قسم الحظر</b>", [[{"text": "- حظر شخص 🚫.", "callback_data": "ban"}, {"text": "- إلغاء حظر ✅.", "callback_data": "unban"}], [{"text": "⦉ رجوع ⬅️ ⦊", "callback_data": "admin_panel"}]])
+        return
+
+    if data == "payment_settings":
+        answer_cb(cb_id)
+        ps = db.get("payment_settings", {"stars_per_usd": 50, "binance_id": "غير محدد"})
+        edit_msg(
+            user_id,
+            message_id,
+            f"<b>💳︙إعدادات الدفع الحالية</b>\n\n⭐ سعر 1$ بنجوم تليجرام : <b>{ps.get('stars_per_usd', 50)} ⭐</b>\n🟡 معرف / محفظة بينانس : <code>{ps.get('binance_id', 'غير محدد')}</code>",
+            [[{"text": "⭐ تعديل سعر النجوم", "callback_data": "set_stars_rate"}], [{"text": "🟡 تعديل معرف بينانس", "callback_data": "set_binance_id"}], [{"text": "⦉ رجوع ⬅️ ⦊", "callback_data": "admin_panel"}]],
+        )
+        return
+
+    if data == "set_stars_rate":
+        answer_cb(cb_id)
+        set_state(user_id, "set_stars_rate")
+        send_msg(user_id, "⭐ أرسل عدد نجوم تليجرام التي تعادل 1$ (مثال: 50):")
+        return
+
+    if data == "set_binance_id":
+        answer_cb(cb_id)
+        set_state(user_id, "set_binance_id")
+        send_msg(user_id, "🟡 أرسل معرف Binance Pay ID أو عنوان محفظة USDT الجديد:")
+        return
+
+    if data.startswith("approve_pay:") or data.startswith("approve_pay_"):
+        sep = ":" if data.startswith("approve_pay:") else "_"
+        parts = data.split(sep)
+        if sep == ":":
+            req_id, target_uid, amt = parts[1], parts[2], round(float(parts[3]), 4)
+        else:
+            req_id, target_uid, amt = data, parts[2], round(float(parts[3]), 4)
+        done = db.get("processed_payments", [])
+        if req_id in done:
+            answer_cb(cb_id, "⚠️ تم معالجة هذا الطلب مسبقاً.", True)
+            return
+        done.append(req_id)
+        db.set("processed_payments", done)
+        new_bal = adjust_user_balance(target_uid, amt)
+        answer_cb(cb_id, "✅ تم تأكيد الدفع وإضافة الرصيد.")
+        edit_msg(user_id, message_id, f"✅ تم تأكيد شحن مبلغ <b>{amt} $</b> للمستخدم <code>{target_uid}</code> بنجاح.")
+        send_msg(target_uid, f"✅ <b>تم قبول طلب الشحن الخاص بك عبر بينانس!</b>\n\n💰 تم إضافة : <b>{amt} $</b>\n💳 رصيدك الحالي : <b>{new_bal} $</b>")
+        return
+
+    if data.startswith("reject_pay:") or data.startswith("reject_pay_"):
+        sep = ":" if data.startswith("reject_pay:") else "_"
+        target_uid = data.split(sep)[2]
+        answer_cb(cb_id, "❌ تم رفض الطلب.")
+        edit_msg(user_id, message_id, f"❌ تم رفض طلب الشحن للمستخدم <code>{target_uid}</code>.")
+        send_msg(target_uid, "❌ عذراً، تم رفض طلب الشحن الخاص بك عبر بينانس. تأكد من صحة البيانات أو تواصل مع الدعم.")
+        return
+
+    if data == "bot_stats":
+        answer_cb(cb_id)
+        users_count = len(db.keys("user_%"))
+        acc_count = sum(len(db.get(ak[0], [])) for ak in db.keys("accounts_%"))
+        orders_count = len(db.keys("order_%"))
+        countries_count = len(db.get("countries", []))
+        prov_state = "🟢 مفعّل" if provider_is_configured(db=db) else "🟡 غير مضبوط المفتاح بعد"
+        edit_msg(
+            user_id,
+            message_id,
+            f"<b>📊︙إحصائيات البوت</b>\n\n👥 عدد الأعضاء : <b>{users_count}</b>\n📱 الأرقام المحلية المخزنة : <b>{acc_count}</b>\n🧾 إجمالي الطلبات : <b>{orders_count}</b>\n🌎 عدد الدول المضافة : <b>{countries_count}</b>\n📡 مصدر الأرقام المخفي : <b>{prov_state}</b>",
+            [[{"text": "⦉ رجوع ⬅️ ⦊", "callback_data": "admin_panel"}]],
+        )
+        return
+
+    if data == "broadcast":
+        answer_cb(cb_id)
+        set_state(user_id, "broadcast_msg")
+        send_msg(user_id, "📢 أرسل الآن نص الإذاعة لإرسالها إلى جميع أعضاء البوت:")
+        return
+
+    if data.startswith("reply_"):
+        answer_cb(cb_id)
+        target_uid = int(data.split("_")[-1])
+        set_state(user_id, "reply_to_user", {"target_uid": target_uid})
+        send_msg(user_id, "الرجاء إرسال الرسالة التي تريد إرسالها للعضو.")
+        return
+
+    if data.startswith("confirm_withdraw_"):
+        target_uid = int(data.split("_")[-1])
+        answer_cb(cb_id)
+        send_msg(target_uid, "- تم تحويل الرصيد بنجاح.")
+        edit_msg(user_id, message_id, "تم تأكيد التحويل وإشعار العضو بنجاح.")
+        return
+
+    if data == "edit_rules":
+        answer_cb(cb_id)
+        set_state(user_id, "edit_rules_msg")
+        send_msg(user_id, "الرجاء إرسال رسالة القوانين الجديدة.")
+        return
+
+    if data == "change_sell_price":
+        answer_cb(cb_id)
+        btns = build_countries_keyboard(db.get("countries", []), "chs", "change_sell_price", "admin_panel", 0, "all", "sell_price")
+        edit_msg(user_id, message_id, "- اختر الدولة التي تريد تغيير سعرها\n- سعر البيع هو السعر بجانب اسم الدولة", btns)
+        return
+
+    if data.startswith("chs:") or data.startswith("chs_"):
+        answer_cb(cb_id)
+        sep = ":" if data.startswith("chs:") else "_"
+        p = data.split(sep)
+        cc = p[1]
+        c = find_country_by_code(cc)
+        nm = c["name"] if c else (p[2] if len(p) > 2 else cc)
+        set_state(user_id, "chg_sell_price", {"calling_code": cc, "name": nm})
+        send_msg(user_id, f"- أرسل الآن سعر البيع الجديد الذي تريد تعيينه لدولة {nm}")
+        return
+
+    if data == "change_price":
+        answer_cb(cb_id)
+        btns = build_countries_keyboard(db.get("countries", []), "chg", "change_price", "admin_panel", 0, "all", "price")
+        edit_msg(user_id, message_id, "- اختر الدولة التي تريد تغيير سعرها", btns)
+        return
+
+    if data.startswith("chg:") or data.startswith("chg_"):
+        answer_cb(cb_id)
+        sep = ":" if data.startswith("chg:") else "_"
+        p = data.split(sep)
+        cc = p[1]
+        c = find_country_by_code(cc)
+        nm = c["name"] if c else (p[2] if len(p) > 2 else cc)
+        set_state(user_id, "chg_buy_price", {"calling_code": cc, "name": nm})
+        send_msg(user_id, f"- أرسل الآن السعر الجديد الذي تريد تعيينه لدولة {nm}")
+        return
+
+    if data == "add_force":
+        answer_cb(cb_id)
+        set_state(user_id, "add_force_ch")
+        send_msg(user_id, "- أرسل الآن معرف أو رابط قناة الاشتراك الإجباري.")
+        return
+
+    if data == "del_force":
+        answer_cb(cb_id)
+        set_state(user_id, "del_force_ch")
+        send_msg(user_id, "- أرسل الآن معرف أو رابط قناة الاشتراك الإجباري لحذفها.")
+        return
+
+    if data == "set_trust_channel":
+        answer_cb(cb_id)
+        set_state(user_id, "set_trust_ch")
+        send_msg(user_id, "- أرسل معرف أو رابط قناة إثباتات التسليم.")
+        return
+
+    if data == "add_coins":
+        answer_cb(cb_id)
+        set_state(user_id, "add_coins_uid")
+        send_msg(user_id, "- أرسل الآن ايدي الشخص الذي تريد إضافة رصيد له.")
+        return
+
+    if data == "del_coins":
+        answer_cb(cb_id)
+        set_state(user_id, "del_coins_uid")
+        send_msg(user_id, "- أرسل الآن ايدي الشخص الذي تريد خصم رصيد منه.")
+        return
+
+    if data == "ban":
+        answer_cb(cb_id)
+        set_state(user_id, "ban_uid")
+        send_msg(user_id, "- أرسل الآن ايدي الشخص الذي تريد حظره من استخدام البوت.")
+        return
+
+    if data == "unban":
+        answer_cb(cb_id)
+        set_state(user_id, "unban_uid")
+        send_msg(user_id, "- أرسل الآن ايدي الشخص الذي تريد رفع حظره من استخدام البوت.")
+        return
+
+    if data == "all_of_number":
+        count = sum(len(db.get(k[0], [])) for k in db.keys("accounts_%"))
+        answer_cb(cb_id, f"- إجمالي أرقام البوت المحلية المسجلة : {count}.", True)
+        return
+
+    if data == "admin_panel":
+        answer_cb(cb_id)
+        clear_state(user_id)
+        edit_msg(user_id, message_id, MSGS["ADMIN_MESSAGE"], get_admin_keyboard())
+        return
+
+    if data == "del_account":
+        answer_cb(cb_id)
+        btns = build_countries_keyboard(db.get("countries", []), "show", "del_account", "admin_panel", 0, "all", "price")
+        edit_msg(user_id, message_id, "- اختر الدولة التي تريد حذف رقم منها", btns)
+        return
+
+    if data.startswith("show:") or data.startswith("show_"):
+        sep = ":" if data.startswith("show:") else "_"
+        p = data.split(sep)
+        cc = p[1]
+        c = find_country_by_code(cc)
+        nm = c["name"] if c else (p[2] if len(p) > 2 else cc)
+        accounts = db.get(f"accounts_{cc}", [])
+        if not accounts:
+            answer_cb(cb_id, "- لا توجد حسابات محلية مضافة يدوياً في هذه الدولة حالياً.", True)
+            return
+        answer_cb(cb_id)
+        btns = [[{"text": f"{idx + 1}: +{acc['phone_number']}", "callback_data": f"v:{acc['phone_number']}:{cc}"}] for idx, acc in enumerate(accounts)]
+        btns.append([{"text": "رجوع ↩️", "callback_data": "del_account"}])
+        edit_msg(user_id, message_id, f"- إليك قائمة الحسابات المسجلة لدولة : {nm}", btns)
+        return
+
+    if data.startswith("v:"):
+        answer_cb(cb_id)
+        _, pn, cc = data.split(":", 2)
+        text = "لم يتم العثور على الحساب."
+        for i in db.get(f"accounts_{cc}", []):
+            if str(i.get("phone_number")) == str(pn):
+                text = f"- الحساب : <code>+{i['phone_number']}</code>\n- كلمة السر : <code>{i.get('two-step', '')}</code>\n\n<b>• اختر من الأزرار ما تود فعله بهذا الحساب</b>"
+                break
+        edit_msg(
+            user_id,
+            message_id,
+            text,
+            [
+                [{"text": "الحصول على الكود", "callback_data": f"get:{pn}:{cc}"}],
+                [{"text": f"+{pn} | Delete ❌", "callback_data": f"del:{pn}:{cc}"}],
+                [{"text": "رجوع ↩️", "callback_data": f"show:{cc}"}],
+            ],
+        )
+        return
+
+    if data.startswith("del:"):
+        answer_cb(cb_id)
+        _, pn, cc = data.split(":", 2)
+        edit_msg(
+            user_id,
+            message_id,
+            f"- الرقم : <code>+{pn}</code>\n\n<b>- هل أنت متأكد من حذف الرقم ؟</b>",
+            [[{"text": "رجوع ↩️", "callback_data": f"v:{pn}:{cc}"}, {"text": "حذف ❌", "callback_data": f"del_done:{pn}:{cc}"}]],
+        )
+        return
+
+    if data.startswith("del_done:"):
+        answer_cb(cb_id)
+        p = data.split(":")
+        pn, cc = p[1], p[2]
+        c = find_country_by_code(cc)
+        nm = c["name"] if c else cc
+        info = db.get(f"accounts_{cc}", [])
+        deleted = False
+        for idx, i in enumerate(info):
+            if str(i.get("phone_number")) == str(pn):
+                info.pop(idx)
+                db.set(f"accounts_{cc}", info)
+                deleted = True
+                break
+        kb = [[{"text": "رجوع ↩️", "callback_data": "admin_panel"}]]
+        if deleted:
+            edit_msg(user_id, message_id, f"- تم حذف الرقم <code>+{pn}</code> من قائمة الأرقام المسجلة في دولة {nm} ✅", kb)
+        else:
+            edit_msg(user_id, message_id, f"- فشل حذف الرقم <code>+{pn}</code> من قائمة الأرقام المسجلة في دولة {nm} ❌", kb)
+        return
+
+    if data == "add":
+        answer_cb(cb_id)
+        btns = build_countries_keyboard(db.get("countries", []), "rig", "add", "admin_panel", 0, "all", "price")
+        edit_msg(user_id, message_id, "- اختر الدولة التي تريد إضافة الرقم بها", btns)
+        return
+
+    if data.startswith("rig:") or data.startswith("rig_"):
+        answer_cb(cb_id)
+        sep = ":" if data.startswith("rig:") else "_"
+        p = data.split(sep)
+        cc = p[1]
+        c = find_country_by_code(cc)
+        nm = c["name"] if c else cc
+        pr = c["price"] if c else "0"
+        set_state(user_id, "rig_phone", {"calling_code": cc, "name": nm, "price": pr})
+        send_msg(user_id, f"- أرسل الآن رقم حساب التليجرام مع رمز النداء لإضافته إلى قائمة حسابات دولة {nm}")
+        return
+
+    if data == "zip_all":
+        answer_cb(cb_id)
+        zip_path = os.path.join(BASE_DIR, "database.zip")
+        try:
+            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+                for root, _, files in os.walk(DB_DIR):
+                    for fn in files:
+                        full = os.path.join(root, fn)
+                        rel = os.path.relpath(full, DB_DIR)
+                        zf.write(full, rel)
+            bot_send("sendDocument", {"chat_id": user_id}, file_field=("document", zip_path, "application/zip"))
+        finally:
+            if os.path.exists(zip_path):
+                try:
+                    os.remove(zip_path)
+                except Exception:
+                    pass
+        return
+
+    if data == "add_country":
+        answer_cb(cb_id)
+        set_state(user_id, "add_country_name")
+        send_msg(user_id, "- أرسل الآن الدولة مع العلم الخاص بها مثال:\n- مصر 🇪🇬")
+        return
+
+    if data == "del_country":
+        answer_cb(cb_id)
+        btns = build_countries_keyboard(db.get("countries", []), "delete", "del_country", "admin_panel", 0, "all", "price")
+        edit_msg(user_id, message_id, "- اختر الدولة التي تريد حذفها", btns)
+        return
+
+    if data.startswith("delete:") or data.startswith("delete_"):
+        answer_cb(cb_id)
+        sep = ":" if data.startswith("delete:") else "_"
+        cc = data.split(sep)[1]
+        countries = db.get("countries", [])
+        kb = [[{"text": "رجوع ↩️", "callback_data": "del_country"}]]
+        for idx, c in enumerate(countries):
+            if str(c["calling_code"]) == str(cc):
+                countries.pop(idx)
+                db.set("countries", countries)
+                edit_msg(user_id, message_id, "- تم حذف الدولة بنجاح ✅", kb)
+                return
+        edit_msg(user_id, message_id, "- فشل حذف الدولة ❌", kb)
+        return
+
+    if data == "add_admin":
+        answer_cb(cb_id)
+        set_state(user_id, "add_admin_uid")
+        send_msg(user_id, "- أرسل الآن ايدي الأدمن الذي تريد رفعه")
+        return
+
+    if data == "del_admin":
+        answer_cb(cb_id)
+        set_state(user_id, "del_admin_uid")
+        send_msg(user_id, "- أرسل الآن ايدي الأدمن الذي تريد حذفه")
+        return
+
+    # ==================== فحص الاشتراك الإجباري لباقي أزرار المستخدم ====================
+    missing_ch = check_force_sub(user_id)
+    if missing_ch is not None:
+        answer_cb(cb_id)
+        edit_msg(
+            user_id,
+            message_id,
+            f"- عليك الاشتراك بقناة البوت أولاً لتتمكن من استخدامه.\n\n@{missing_ch}\n- اشترك ثم أرسل /start",
+            [
+                [{"text": "📢 اشترك في القناة", "url": f"https://t.me/{missing_ch}"}],
+                [{"text": "🔄 تحقق من الاشتراك", "callback_data": "main"}],
+            ],
+        )
+        return
+
+    if data == "main":
+        answer_cb(cb_id)
+        clear_state(user_id)
+        coins = get_user_balance(user_id)
+        edit_msg(user_id, message_id, MSGS["START_MESSAGE"] % (user_id, coins), get_user_buttons())
+        return
+
+    if data == "deposit":
+        answer_cb(cb_id)
+        clear_state(user_id)
+        coins = get_user_balance(user_id)
+        edit_msg(
+            user_id,
+            message_id,
+            MSGS["DEPOSIT_MESSAGE"] % coins,
+            [
+                [{"text": "⭐ نجوم تليجرام (Telegram Stars)", "callback_data": "pay_stars"}],
+                [{"text": "🟡 بينانس (Binance Pay)", "callback_data": "pay_binance"}],
+                [{"text": "⦉ رجوع ⬅️ ⦊", "callback_data": "main"}],
+            ],
+        )
+        return
+
+    if data == "pay_stars":
+        answer_cb(cb_id)
+        ps = db.get("payment_settings", {"stars_per_usd": 50})
+        rate = max(1, int(ps.get("stars_per_usd", 50)))
+        edit_msg(
+            user_id,
+            message_id,
+            f"⭐ <b>شحن الرصيد عبر نجوم تليجرام</b>\n\n💱 السعر الحالي : <b>1$ = {rate} ⭐</b>\n⚡ يتم إضافة الرصيد تلقائياً وفورياً بعد الدفع.\n\n<b>👇 اختر الباقة المناسبة أو أدخل مبلغاً مخصصاً :</b>",
+            [
+                [{"text": f"1$ ({rate * 1} ⭐)", "callback_data": "stars_buy_1"}, {"text": f"2$ ({rate * 2} ⭐)", "callback_data": "stars_buy_2"}],
+                [{"text": f"5$ ({rate * 5} ⭐)", "callback_data": "stars_buy_5"}, {"text": f"10$ ({rate * 10} ⭐)", "callback_data": "stars_buy_10"}],
+                [{"text": "✏️ إدخال مبلغ مخصص ($)", "callback_data": "stars_custom"}],
+                [{"text": "⦉ رجوع ⬅️ ⦊", "callback_data": "deposit"}],
+            ],
+        )
+        return
+
+    if data.startswith("stars_buy_"):
+        answer_cb(cb_id)
+        usd = float(data.replace("stars_buy_", "", 1))
+        ps = db.get("payment_settings", {"stars_per_usd": 50})
+        rate = max(1, int(ps.get("stars_per_usd", 50)))
+        stars = int(math.ceil(usd * rate))
+        bot_send(
+            "sendInvoice",
+            {
+                "chat_id": user_id,
+                "title": f"شحن رصيد بقيمة {usd}$",
+                "description": f"شحن رصيد في بوت الأرقام عبر نجوم تليجرام ({stars} ⭐)",
+                "payload": f"stars_{user_id}_{usd}_{stars}",
+                "provider_token": "",
+                "currency": "XTR",
+                "prices": [{"label": f"شحن {usd}$", "amount": stars}],
+            },
+        )
+        return
+
+    if data == "stars_custom":
+        answer_cb(cb_id)
+        set_state(user_id, "stars_custom_usd")
+        send_msg(user_id, "⭐ أرسل الآن المبلغ الذي تريد شحنه بالدولار (مثال: 3):")
         return
 
     if data == "pay_binance":
-        await event.answer()
-        ps = db.get("payment_settings")
-        bid = ps.get("binance_id", "لم يتم التعيين")
-        await event.edit(
-            f"🟡 **شحن الرصيد عبر بينانس (Binance Pay / USDT)**\n\n"
-            f"💳 معرف الدفع / المحفظة :\n`{bid}`\n\n"
-            f"📌 قم بتحويل المبلغ المطلوب ثم اضغط على زر إرسال الإثبات أدناه:",
-            buttons=[
-                [Button.inline("✅ لقد قمت بالتحويل - إرسال الإثبات", data="binance_proof")],
-                [Button.inline("⦉ رجوع ⬅️ ⦊", data="deposit")],
+        answer_cb(cb_id)
+        ps = db.get("payment_settings", {"binance_id": "لم يتم التعيين"})
+        bid = html.escape(str(ps.get("binance_id", "لم يتم التعيين")))
+        edit_msg(
+            user_id,
+            message_id,
+            f"🟡 <b>شحن الرصيد عبر بينانس (Binance Pay / USDT)</b>\n\n💳 معرف الدفع / المحفظة :\n<code>{bid}</code>\n\n📌 قم بتحويل المبلغ المطلوب ثم اضغط على زر إرسال الإثبات أدناه:",
+            [
+                [{"text": "✅ لقد قمت بالتحويل - إرسال الإثبات", "callback_data": "binance_proof"}],
+                [{"text": "⦉ رجوع ⬅️ ⦊", "callback_data": "deposit"}],
             ],
         )
         return
 
     if data == "binance_proof":
-        async with bot.conversation(user_id) as x:
-            await x.send_message("💰 أرسل الآن المبلغ الذي قمت بتحويله بالدولار (USDT):")
-            amt_msg = await x.get_response()
-            try:
-                amt = float(amt_msg.text)
-                if amt <= 0:
-                    raise ValueError()
-            except ValueError:
-                await x.send_message("❌ يرجى إرسال مبلغ صحيح بالدولار.")
-                return
-            await x.send_message("📎 أرسل الآن رقم العملية (TxID / Order ID) الخاص بالتحويل:")
-            tx_msg = await x.get_response()
-            uinfo = await client.get_entity(user_id)
-            uname = f"@{uinfo.username}" if uinfo.username else "None"
-            await bot.send_message(
-                admin,
-                f"🟡 **طلب شحن جديد عبر بينانس (Binance)**\n\n"
-                f"👤 العضو : {uinfo.first_name} ({uname})\n"
-                f"🆔 الايدي : `{user_id}`\n"
-                f"💰 المبلغ المطلوب : **{amt} $**\n"
-                f"🧾 رقم العملية : `{tx_msg.text.strip()}`",
-                buttons=[
-                    [
-                        Button.inline("✅ تأكيد وإضافة الرصيد", data=f"approve_pay_{user_id}_{amt}"),
-                        Button.inline("❌ رفض الطلب", data=f"reject_pay_{user_id}"),
-                    ]
-                ],
-            )
-            await x.send_message("✅ تم إرسال طلب الشحن للإدارة بنجاح، سيتم مراجعته وإضافة الرصيد خلال دقائق.")
+        answer_cb(cb_id)
+        set_state(user_id, "binance_amount")
+        send_msg(user_id, "💰 أرسل الآن المبلغ الذي قمت بتحويله بالدولار (USDT):")
         return
 
-    # ==================== البيع والشراء والتحويل وإدارة الأرقام ====================
+    if data == "ssart":
+        if get_user_balance(user_id) < 1:
+            answer_cb(cb_id, " - الحد الأدنى للسحب هو 1$.", True)
+            return
+        answer_cb(cb_id)
+        set_state(user_id, "withdraw_wallet")
+        send_msg(user_id, "- أرسل رقم الكاش الخاص بك أو محفظتك.")
+        return
+
+    if data == "supper":
+        answer_cb(cb_id)
+        set_state(user_id, "support_message")
+        send_msg(user_id, "أرسل رسالتك وسيتم الرد عليك من قبل الدعم في أقرب وقت.", [[{"text": "رجوع", "callback_data": "main"}]])
+        return
+
+    if data == "liscgh":
+        answer_cb(cb_id)
+        rules_msg = (
+            db.get("rules_message")
+            if db.exists("rules_message")
+            else "مرحباً عزيزي، يجب عليك الالتزام بالقوانين التالية:\n\n1. لا تنشر محتوى غير لائق.\n2. لا تستخدم البوت لأغراض غير قانونية.\n3. التزم بالمتطلبات الموضحة لكل خدمة قبل الشراء.\n4. في حالة وجود مشكلة، تواصل مع الدعم الفني."
+        )
+        edit_msg(user_id, message_id, rules_msg, [[{"text": "رجوع", "callback_data": "main"}]])
+        return
+
+    if data == "transfer":
+        answer_cb(cb_id)
+        set_state(user_id, "transfer_uid")
+        send_msg(user_id, MSGS["TRANSFER_MESSAGE"])
+        return
+
     if data == "sell":
-        await event.edit("`- برجاء الانتظار ...`")
-        async with bot.conversation(event.chat_id) as x:
-            await x.send_message("• ارسل الان رقم الهاتف الذي تريد بيعه مع رمز الدولة \n• مثال: \n+20466133155")
-            ch = await x.get_response()
-            phone_number = ch.text.replace("+", "").replace(" ", "")
-            if "+" not in ch.text:
-                await x.send_message("- ارسل رقم الهاتف بشكل صحيح مع +")
-            else:
-                countries = db.get("countries")
-                for code in countries:
-                    cc_clean = code["calling_code"].rstrip("CK")
-                    if ch.text.startswith(cc_clean):
-                        name = code["name"]
-                        sell_price = code["sell_price"]
-                        message = f"**- معلومات مهمة قبل اتمام عملية البيع ⚠️**\n\n- الحساب : {ch.text}\n- الدولة : {name}\n- سعر البيع : {sell_price}$\n\n**- هل تريد متابعة عملية البيع ؟**"
-                        buttons = [
-                            [
-                                Button.inline("الغاء ❌", data="back"),
-                                Button.inline("متابعة ✅", data=f"next_sell:+{phone_number}"),
-                            ]
-                        ]
-                        await event.reply(message, buttons=buttons)
-                        return
-                await x.send_message("- عذراً، لا يمكنك بيع ارقام لهذه الدولة لانها غير متاحة في البوت")
+        answer_cb(cb_id)
+        set_state(user_id, "sell_phone")
+        send_msg(user_id, "• أرسل الآن رقم الهاتف الذي تريد بيعه مع رمز الدولة\n• مثال:\n+20466133155")
         return
 
     if data.startswith("next_sell:"):
-        await event.edit("`- برجاء الانتظار ...`")
-        async with bot.conversation(event.chat_id) as x:
-            phone_number = data.split(":")[1]
-            countries = db.get("countries")
-            for code in countries:
-                cc_clean = code["calling_code"].rstrip("CK")
-                if phone_number.startswith(cc_clean):
-                    calling_code = code["calling_code"]
-                    sell_price = code["sell_price"]
-                    app = TelegramClient(StringSession(), api_id=API_ID, api_hash=API_HASH)
-                    await app.connect()
-                    try:
-                        await app.send_code_request(phone_number)
-                    except ApiIdInvalidError:
-                        await x.send_message("ʏᴏᴜʀ **ᴀᴩɪ_ɪᴅ** ᴀɴᴅ **ᴀᴩɪ_ʜᴀsʜ** ᴄᴏᴍʙɪɴᴀᴛɪᴏɴ ᴅᴏᴇsɴ'ᴛ ᴍᴀᴛᴄʜ ᴡɪᴛʜ ᴛᴇʟᴇɢʀᴀᴍ ᴀᴩᴩs sʏsᴛᴇᴍ.")
+        answer_cb(cb_id)
+        edit_msg(user_id, message_id, "<code>- برجاء الانتظار ...</code>")
+        phone_full = data.split(":", 1)[1]
+        phone_number = phone_full.replace("+", "")
+        matched = find_country_by_phone(phone_full)
+        if matched is not None:
+            session_file = os.path.join(SESSIONS_DIR, f"sell_{phone_number}_{int(time.time())}.session")
+            res = mtproto_send_code(phone_full, session_file)
+            if res["ok"]:
+                set_state(
+                    user_id,
+                    "sell_otp",
+                    {
+                        "phone_number": phone_number,
+                        "calling_code": matched["calling_code"],
+                        "sell_price": matched["sell_price"],
+                        "session_file": session_file,
+                        "phone_code_hash": res.get("phone_code_hash", ""),
+                    },
+                )
+                send_msg(user_id, "- تم إرسال كود التحقق إلى حسابك على تليجرام.\n\n- أرسل الكود بالتنسيق التالي : 1 2 3 4 5")
+            elif res["error"] == "TELETHON_MISSING":
+                send_msg(user_id, "⚠️ يرجى تثبيت مكتبة <code>telethon</code> عبر الأمر: <code>pip install telethon</code>")
+            else:
+                send_msg(user_id, "❌ خطأ: " + html.escape(str(res["error"])))
+        return
+
+    if data.startswith("check:"):
+        answer_cb(cb_id)
+        edit_msg(user_id, message_id, "<code>- برجاء الانتظار ...</code>")
+        _, phone_number, calling_code = data.split(":", 2)
+        c = find_country_by_code(calling_code)
+        if c is not None:
+            for acc in db.get(f"accounts_{calling_code}", []):
+                if str(acc.get("phone_number")) == str(phone_number):
+                    xx = count_ses(acc["session"])
+                    if not isinstance(xx, list):
+                        send_msg(user_id, f"• حدث خطأ ما رجاءً إعادة تسجيل الرقم مرة أخرى\n\n{xx}")
                         return
-                    except PhoneNumberInvalidError:
-                        await x.send_message("ᴛʜᴇ **ᴩʜᴏɴᴇ_ɴᴜᴍʙᴇʀ** ʏᴏᴜ'ᴠᴇ sᴇɴᴛ ᴅᴏᴇsɴ'ᴛ ʙᴇʟᴏɴɢ ᴛᴏ ᴀɴʏ ᴛᴇʟᴇɢʀᴀᴍ ᴀᴄᴄᴏᴜɴᴛ.")
-                        return
-                    await x.send_message("- تم ارسال كود التحقق الخاص بك علي حسابك علي تليجرام.\n\n- ارسل الكود بالتنسيق التالي : 1 2 3 4 5")
-                    txt = await x.get_response()
-                    otp = txt.text.replace(" ", "")
-                    try:
-                        await app.sign_in(phone_number, otp, password=None)
-                        string_session = app.session.save()
-                        acc_data = {"phone_number": phone_number.replace("+", ""), "two-step": "لا يوجد", "session": string_session}
-                        accounts = db.get(f"accounts_{calling_code}") if db.exists(f"accounts_{calling_code}") else []
-                        accounts.append(acc_data)
-                        db.set(f"accounts_{calling_code}", accounts)
-                        try:
-                            session = MangSession.TELETHON_TO_PYROGRAM(string_session)
-                            await enable_password(session, new_password)
-                        except Exception as a:
-                            print(a)
-                        await event.reply(
-                            f"**• تم التحقق من صحة الكود ✅**\n\n- الان الخطوة التالية هي تسجيل الخروج من جميع جلسات الحساب ماعدا جلسة البوت الاساسية، ثم اضغط زر تحقق\n\n**- بعد اكتمال التحقق ستحصل على مبلغ قدره {sell_price}$** 〽️",
-                            buttons=[[Button.inline("تحقق ✅", data=f"check:{phone_number.replace('+', '')}:{calling_code}")]],
-                        )
-                    except PhoneCodeInvalidError:
-                        await x.send_message("ᴛʜᴇ ᴏᴛᴩ ʏᴏᴜ'ᴠᴇ sᴇɴᴛ ɪs **ᴡʀᴏɴɢ.**")
-                    except PhoneCodeExpiredError:
-                        await x.send_message("ᴛʜᴇ ᴏᴛᴩ ʏᴏᴜ'ᴠᴇ sᴇɴᴛ ɪs **ᴇxᴩɪʀᴇᴅ.**")
-                    except SessionPasswordNeededError:
-                        await x.send_message("- ارسل رمز التحقق بخطوتين الخاص بحسابك")
-                        txt = await x.get_response()
-                        password = txt.text
-                        try:
-                            await app.sign_in(password=password)
-                        except PasswordHashInvalidError:
-                            await x.send_message("ᴛʜᴇ ᴩᴀssᴡᴏʀᴅ ʏᴏᴜ'ᴠᴇ sᴇɴᴛ ɪs ᴡʀᴏɴɢ.")
-                            return
-                        string_session = app.session.save()
-                        acc_data = {"phone_number": phone_number.replace("+", ""), "two-step": password, "session": string_session}
-                        accounts = db.get(f"accounts_{calling_code}") if db.exists(f"accounts_{calling_code}") else []
-                        accounts.append(acc_data)
-                        db.set(f"accounts_{calling_code}", accounts)
-                        try:
-                            session = MangSession.TELETHON_TO_PYROGRAM(string_session)
-                            await change_password(session, password, new_password)
-                        except Exception:
-                            pass
-                        await event.reply(
-                            f"**• تم التحقق من صحة الكود ✅**\n\n- الان الخطوة التالية هي تسجيل الخروج من جميع جلسات الحساب ماعدا جلسة البوت الاساسية، ثم اضغط زر تحقق\n\n**- بعد اكتمال التحقق ستحصل على مبلغ قدره {sell_price}$** 〽️",
-                            buttons=[[Button.inline("تحقق ✅", data=f"check:{phone_number.replace('+', '')}:{calling_code}")]],
+                    if len(xx) == 1:
+                        sell_price = float(c["sell_price"])
+                        adjust_user_balance(user_id, sell_price)
+                        send_msg(user_id, f"<b>• تم اجتياز عملية التحقق بنجاح ✅</b>\n\n- الحساب : +{phone_number}\n- الدولة : {c['name']}\n\n<b>• تم إضافة مبلغ {sell_price}$ إلى رصيد حسابك.</b>")
+                        notify_admins(f"<b>- قام المستخدم {user_id}</b>👤\n\n- بإضافة حساب إلى البوت.\n- الرقم : +{phone_number}\n- السعر : {sell_price}$\n- الدولة : {c['name']}")
+                    else:
+                        bm = "".join(f"• {dev}\n" for dev in xx)
+                        send_msg(
+                            user_id,
+                            f"<b>• فشل في إكمال عملية التحقق ❌</b>\n\n- مازالت هناك بعض الجلسات يجب تسجيل الخروج منها.\n\n{bm}\n<b>- قم بحذف جميع الجلسات ماعدا جلسة البوت ثم اضغط تحقق</b> ⚠️",
+                            [[{"text": "تحقق ✅", "callback_data": f"check:{phone_number}:{calling_code}"}]],
                         )
                     return
         return
 
-    if data.startswith("check:"):
-        await event.edit("`- برجاء الانتظار ...`")
-        async with bot.conversation(event.chat_id) as x:
-            parts = data.split(":")
-            phone_number = parts[1].replace("+", "")
-            calling_code = parts[2]
-            c = find_country_by_code(calling_code)
-            if c:
-                name = c["name"]
-                sell_price = c["sell_price"]
-                accounts = db.get(f"accounts_{calling_code}") if db.exists(f"accounts_{calling_code}") else []
-                for i in accounts:
-                    if i["phone_number"].replace("+", "") == phone_number:
-                        xx = await count_ses(i["session"])
-                        if not isinstance(xx, list):
-                            await x.send_message(f"• حدث خطا ما رجاء اعادة تسجيل الرقم مرة اخرى\n\n{xx}")
-                            return
-                        if len(xx) == 1:
-                            user = db.get(f"user_{user_id}")
-                            user["coins"] += float(sell_price)
-                            db.set(f"user_{user_id}", user)
-                            await x.send_message(f"**• تم اجتياز عملية التحقق بنجاح ✅**\n\n- الحساب : {phone_number}\n- الدولة : {name}\n\n**• تم اضافة مبلغ {sell_price}$ الي رصيد حسابك.**")
-                            await client.send_message(admin, f"**- قام المستخدم {user_id}**👤\n\n- باضافة حساب الي البوت.\n- الرقم : {phone_number}\n- السعر : {sell_price}\n- الدولة : {name}")
-                        else:
-                            bm = "".join(f"• {d}\n" for d in xx)
-                            xxx = (
-                                f"**• فشل في اكمال عملية التحقق ❌**\n\n"
-                                f"- مازالت هناك بعض الجلسات يجب تسجيل الخروج منها.\n\n{bm}\n"
-                                f"**- تذكر قم بحذف جميع الجلسات ماعدا جلسة البوت ثم اضغط تحقق** ⚠️"
-                            )
-                            await x.send_message(xxx, buttons=[[Button.inline("تحقق ✅", data=f"check:{phone_number}:{calling_code}")]])
-                        return
-        return
-
-    if data == "set_trust_channel":
-        async with bot.conversation(event.chat_id) as x:
-            await x.send_message("- ارسل معرف او رابط قناة اثباتات التسليم.")
-            ch = await x.get_response()
-            channel = ch.text.replace("https://t.me/", "").replace("@", "").replace(" ", "")
-            try:
-                await client.send_message(channel, "- تم تفعيل قناة اثباتات التسليم بنجاح ✅")
-            except Exception:
-                await x.send_message("- حدث خطأ ❌، تأكد من رفع البوت ادمن في قناتك مع صلاحية ارسال الرسائل")
-                return
-            await x.send_message("- تم تفعيل قناة اثباتات التسليم بنجاح ✅")
-            db.set("trust_channel", channel)
-        return
-
-    if data == "transfer":
-        async with bot.conversation(event.chat_id) as x:
-            await x.send_message(msgs["TRANSFER_MESSAGE"])
-            iii = await x.get_response()
-            try:
-                tid = int(iii.text)
-            except ValueError:
-                return await x.send_message("- ارسل ايدي المستخدم بشكل صحيح!.")
-            if user_id == tid:
-                return await x.send_message("- لا يمكنك تحويل الرصيد لنفسك!.")
-            if not db.exists(f"user_{tid}"):
-                return await x.send_message("- هذا المستخدم غير موجود ضمن بياناتنا!.")
-            less = db.get("transfer_minimum") if db.exists("transfer_minimum") else 5
-            await x.send_message(f"**• حسنا قم بإرسال الرصيد الذي تود تحويله ♻**\n\n- أدنى حد للتحويل {less} $")
-            cou = await x.get_response()
-            try:
-                count = float(cou.text)
-            except ValueError:
-                return await x.send_message("- ارسل الرصيد بشكل صحيح في صورة ارقام او ارقام عشرية!.")
-            info = db.get(f"user_{user_id}")
-            fee = 0.02 * count
-            total = count + fee
-            if info["coins"] < total:
-                return await x.send_message("- رصيد غير كافٍ لتحويل هذا القدر من الرصيد!.")
-            if less > total:
-                return await x.send_message(f"- الحد الادني لتحويل الرصيد هو {less} $!.")
-            info["coins"] -= total
-            db.set(f"user_{user_id}", info)
-            acc = db.get(f"user_{tid}")
-            acc["coins"] += count
-            db.set(f"user_{tid}", acc)
-            await client.send_message(tid, f"**- تم استلام مبلغ من الرصيد 📥**\n\n- قدره : {count} $\n- من : `{user_id}`")
-            await x.send_message(f"**- تم ارسال مبلغ من الرصيد 📤**\n\n- قدره : {count} $\n- الي : `{tid}`")
-            await client.send_message(admin, f"**• تمت عملية تحويل رصيد ♻️**\n\n- من : `{user_id}`\n- إلي : `{tid}`\n- المبلغ : {count}$\n\n**• عمولة التحويل : {fee}$**")
-        return
-
-    if data == "add_coins":
-        async with bot.conversation(event.chat_id) as x:
-            await x.send_message("- ارسل الان ايدي الشخص الذي تريد اضافة رصيد له.")
-            uid_msg = await x.get_response()
-            if not db.exists(f"user_{uid_msg.text}"):
-                return await x.send_message("- هذا المستخدم لم ينضم الي البوت بعد.")
-            info = db.get(f"user_{uid_msg.text}")
-            await x.send_message(f"- المستخدم : {uid_msg.text}\n- رصيده : {info['coins']} $\n\n- ارسل الان عدد الرصيد الذي تريد اضافته المستخدم")
-            count = await x.get_response()
-            try:
-                info["coins"] += float(count.text)
-            except ValueError:
-                return await x.send_message("- ارسل عدد الرصيد ارقام او ارقام عشرية فقط.")
-            db.set(f"user_{uid_msg.text}", info)
-            await x.send_message(f"- تم اضافة الرصيد بنجاح.✅\n\n- رصيده الان : {info['coins']} $")
-            await client.send_message(int(uid_msg.text), f"- تم اضافة {count.text}$ الي رصيدك. ✅\n\n- رصيدك الحالي : {info['coins']} $")
-        return
-
-    if data == "del_coins":
-        async with bot.conversation(event.chat_id) as x:
-            await x.send_message("- ارسل الان ايدي الشخص الذي تريد خصم رصيد منه.")
-            uid_msg = await x.get_response()
-            if not db.exists(f"user_{uid_msg.text}"):
-                return await x.send_message("- هذا المستخدم لم ينضم الي البوت بعد.")
-            info = db.get(f"user_{uid_msg.text}")
-            await x.send_message(f"- المستخدم : {uid_msg.text}\n- رصيده : {info['coins']} $\n\n- ارسل الان عدد الرصيد الذي تريد خصمه من المستخدم")
-            count = await x.get_response()
-            try:
-                info["coins"] -= float(count.text)
-            except ValueError:
-                return await x.send_message("- ارسل عدد الرصيد ارقام او ارقام عشرية فقط.")
-            db.set(f"user_{uid_msg.text}", info)
-            await x.send_message(f"- تم خصم الرصيد بنجاح.\n- رصيده الان : {info['coins']} $")
-        return
-
-    if data == "ban":
-        async with bot.conversation(event.chat_id) as x:
-            await x.send_message("- ارسل الان ايدي الشخص الذي تريد حظره من استخدام البوت.")
-            uid_msg = await x.get_response()
-            if not uid_msg.text.isdigit():
-                return await x.send_message("- ارسل ايدي المستخدم بشكل صحيح.")
-            bans = db.get("bad_guys") if db.exists("bad_guys") else []
-            if uid_msg.text in bans:
-                return await x.send_message("- هذا المستخدم محظور من البوت بالفعل!.")
-            bans.append(uid_msg.text)
-            db.set("bad_guys", bans)
-            await x.send_message("- تم حظر المستخدم من إستخدام البوت.")
-        return
-
-    if data == "unban":
-        async with bot.conversation(event.chat_id) as x:
-            await x.send_message("- ارسل الان ايدي الشخص الذي تريد رفع حظره من استخدام البوت.")
-            uid_msg = await x.get_response()
-            if not uid_msg.text.isdigit():
-                return await x.send_message("- ارسل ايدي المستخدم بشكل صحيح.")
-            bans = db.get("bad_guys") if db.exists("bad_guys") else []
-            if uid_msg.text not in bans:
-                return await x.send_message("- هذا المستخدم غير محظور من البوت بالفعل!.")
-            bans.remove(uid_msg.text)
-            db.set("bad_guys", bans)
-            await x.send_message("- تم رفع حظر المستخدم من إستخدام البوت.")
-        return
-
-    if data == "all_of_number":
-        count = sum(len(db.get(i[0])) for i in db.keys("accounts_%"))
-        return await event.answer(f"- إجمالي ارقام البوت المسجلة : {count}.", alert=True)
-
-    if data == "main":
-        coins = db.get(f"user_{user_id}")["coins"]
-        await event.edit(msgs["START_MESSAGE"].format(event.chat_id, coins), parse_mode="markdown", buttons=get_user_buttons())
-        return
-
-    if data == "admin_panel":
-        await event.edit(msgs["ADMIN_MESSAGE"], buttons=get_admin_keyboard())
-        return
-
+    # ==================== قسم شراء الأرقام: الدول -> الخدمات -> المتطلبات -> السحب ====================
     if data in ("buy", "back"):
-        countries = db.get("countries")
-        buttons = build_countries_keyboard(countries, "countries", "buy", "main", 0, "all", "price")
-        await event.edit(msgs["COUNTRY_LIST"], parse_mode="markdown", buttons=buttons)
+        answer_cb(cb_id)
+        clear_state(user_id)
+        btns = build_countries_keyboard(db.get("countries", []), "countries", "buy", "main", 0, "all", "price")
+        edit_msg(user_id, message_id, MSGS["COUNTRY_LIST"], btns)
         return
 
-    if data == "del_account":
-        countries = db.get("countries")
-        buttons = build_countries_keyboard(countries, "show", "del_account", "admin_panel", 0, "all", "price")
-        await event.edit("- اختر الدولة التي تريد حذف رقم منها", parse_mode="markdown", buttons=buttons)
+    if data.startswith("countries:") or data.startswith("countries_"):
+        sep = ":" if data.startswith("countries:") else "_"
+        cc = data.split(sep)[1]
+        view = build_country_services_view(cc, user_id)
+        if view is None:
+            answer_cb(cb_id, "⚠️ الدولة غير موجودة.", True)
+            return
+        answer_cb(cb_id)
+        edit_msg(user_id, message_id, view["text"], view["buttons"])
         return
 
-    if data.startswith(("show:", "show_")):
-        sep = ":" if data.startswith("show:") else "_"
-        parts = data.split(sep)
-        calling_code = parts[1]
-        c = find_country_by_code(calling_code)
-        name = c["name"] if c else (parts[2] if len(parts) > 2 else calling_code)
-        accounts = db.get(f"accounts_{calling_code}") if db.exists(f"accounts_{calling_code}") else []
-        if not accounts:
-            return await event.answer("- لا توجد أي حسابات في هذه الدولة.", alert=True)
-        buttons = [[Button.inline(f"{idx}: +{i['phone_number']}", data=f"v:{i['phone_number']}:{calling_code}")] for idx, i in enumerate(accounts, 1)]
-        buttons.append([Button.inline("رجوع ↩️", data="del_account")])
-        await event.edit(f"- اليك قائمة الحسابات المسجلة لدولة : {name}", parse_mode="markdown", buttons=buttons)
-        return
-
-    if data.startswith("v:"):
-        parts = data.split(":")
-        phone_number = parts[1]
-        calling_code = parts[2]
-        info = db.get(f"accounts_{calling_code}") if db.exists(f"accounts_{calling_code}") else []
-        text = ""
-        for i in info:
-            if i["phone_number"] == phone_number:
-                text = f"- الحساب : `+{i['phone_number']}`\n- كلمة السر : `{i['two-step']}`\n\n**• اختر من الازرار ما تود فعله بهذه الحساب**"
-                break
-        keyboard = [
-            [Button.inline("الحصول علي الكود", data=f"get:{phone_number}:{calling_code}")],
-            [Button.inline(f"+{phone_number} | Delete ❌", data=f"del:{phone_number}:{calling_code}")],
-            [Button.inline("رجوع ↩️", data=f"show:{calling_code}")],
-        ]
-        await event.edit(text, parse_mode="markdown", buttons=keyboard)
-        return
-
-    if data.startswith("del:"):
-        parts = data.split(":")
-        phone_number = parts[1]
-        calling_code = parts[2]
-        await event.edit(
-            f"- الرقم : `+{phone_number}`\n\n**- هل انت متاكد من حذف الرقم ؟**",
-            parse_mode="markdown",
-            buttons=[
-                [
-                    Button.inline("رجوع ↩️", data=f"v:{phone_number}:{calling_code}"),
-                    Button.inline("حذف ❌", data=f"del_done:{phone_number}:{calling_code}"),
-                ]
+    if data.startswith("svc:"):
+        p = data.split(":")
+        cc, sc = (p[1] if len(p) > 1 else ""), (p[2] if len(p) > 2 else "tg")
+        country = find_country_by_code(cc)
+        if country is None:
+            answer_cb(cb_id, "⚠️ الدولة غير موجودة.", True)
+            return
+        local_tg = db.get(f"accounts_{cc}", [])
+        offers = provider_get_service_offers(cc, country, local_tg if isinstance(local_tg, list) else [], db=db)
+        offer = offers.get(sc)
+        if offer is None:
+            answer_cb(cb_id, "⚠️ الخدمة غير متوفرة حالياً.", True)
+            return
+        answer_cb(cb_id)
+        balance = get_user_balance(user_id)
+        reqs = "\n".join(f"{idx + 1}. {r}" for idx, r in enumerate(offer["requirements"]))
+        if offer["availability"] == "local":
+            status_txt = f"✅ متوفر فوري (عدد {offer['local_count']})"
+        elif offer["availability"] == "instant":
+            status_txt = f"✅ متوفر فوري (عدد {offer['live_count']})"
+        else:
+            status_txt = "📩 متاح عبر التوفير الفوري بالطلب"
+        text = MSGS["SERVICE_DETAILS_MESSAGE"] % (
+            offer["emoji"], country["name"], cc, offer["name"], offer["price"], balance, status_txt, offer["duration_min"], reqs
+        )
+        edit_msg(
+            user_id,
+            message_id,
+            text,
+            [
+                [{"text": f"✅ تأكيد شراء الرقم ({offer['price']} $)", "callback_data": f"buy_svc:{cc}:{sc}"}],
+                [{"text": "↩️ رجوع للخدمات", "callback_data": f"countries:{cc}"}],
             ],
         )
         return
 
-    if data.startswith("del_done:"):
-        parts = data.split(":")
-        phone_number = parts[1]
-        calling_code = parts[2]
-        c = find_country_by_code(calling_code)
-        name = c["name"] if c else calling_code
-        kb = [[Button.inline("رجوع ↩️", data="admin_panel")]]
-        info = db.get(f"accounts_{calling_code}") if db.exists(f"accounts_{calling_code}") else []
-        for i in info:
-            if i["phone_number"] == phone_number:
-                info.remove(i)
-                db.set(f"accounts_{calling_code}", info)
-                await event.edit(f"- تم حذف الرقم `+{phone_number}` من قائمة الارقام المسجلة في دولة {name}✅", parse_mode="markdown", buttons=kb)
+    if data.startswith("buy_svc:"):
+        p = data.split(":")
+        cc, sc = (p[1] if len(p) > 1 else ""), (p[2] if len(p) > 2 else "tg")
+        country = find_country_by_code(cc)
+        if country is None:
+            answer_cb(cb_id, "⚠️ الدولة غير موجودة.", True)
+            return
+        local_tg = db.get(f"accounts_{cc}", [])
+        if not isinstance(local_tg, list):
+            local_tg = []
+        offers = provider_get_service_offers(cc, country, local_tg, db=db)
+        offer = offers.get(sc)
+        if offer is None:
+            answer_cb(cb_id, "⚠️ الخدمة غير متوفرة حالياً.", True)
+            return
+        price = float(offer["price"])
+        balance = get_user_balance(user_id)
+        if balance < price:
+            answer_cb(cb_id, f"⚠️ رصيدك غير كافٍ ({balance}$). المطلوب: {price}$", True)
+            edit_msg(
+                user_id,
+                message_id,
+                f"⚠️ <b>رصيدك الحالي غير كافٍ لإتمام الشراء</b>\n\n💰 سعر الخدمة : <b>{price} $</b>\n💳 رصيدك الحالي : <b>{balance} $</b>\n\nاشحن رصيدك الآن للمتابعة فوراً:",
+                [[{"text": "💳 شحن رصيد الآن ⭐", "callback_data": "deposit"}], [{"text": "↩️ رجوع", "callback_data": f"svc:{cc}:{sc}"}]],
+            )
+            return
+
+        if sc == "tg" and local_tg:
+            answer_cb(cb_id)
+            chosen = local_tg.pop(random.randrange(len(local_tg)))
+            db.set(f"accounts_{cc}", local_tg)
+            adjust_user_balance(user_id, -price)
+            order_id = f"L{int(time.time())}{random.randint(100, 999)}"
+            order = {
+                "id": order_id,
+                "user_id": int(user_id),
+                "source": "local",
+                "country_code": cc,
+                "country_name": country["name"],
+                "service_code": sc,
+                "service_name": offer["name"],
+                "phone_number": str(chosen["phone_number"]).lstrip("+"),
+                "two_step": chosen.get("two-step", ""),
+                "session": chosen.get("session", ""),
+                "price": price,
+                "status": "WAITING",
+                "code": "",
+                "created_at": int(time.time()),
+            }
+            save_order(order)
+            two_step_line = f"\n🔐 التحقق بخطوتين : <code>{order['two_step']}</code>" if order["two_step"] else ""
+            edit_msg(
+                user_id,
+                message_id,
+                f"<b>✅︙تم تسليم رقم {offer['name']} بنجاح!</b>\n\n🌍︙الدولة : <b>{country['name']}</b>\n📞︙الرقم : <code>+{order['phone_number']}</code>{two_step_line}\n💰︙السعر : <b>{price} $</b>\n🆔︙رقم الطلب : <code>{order_id}</code>\n\n📌 <b>اطلب الكود من التطبيق ثم اضغط (📩 طلب كود).</b>",
+                [
+                    [{"text": "📩 طلب كود", "callback_data": f"ord_check:{order_id}"}],
+                    [
+                        {"text": "🔁 إعادة طلب الكود", "callback_data": f"ord_resend:{order_id}"},
+                        {"text": "❌ إلغاء واسترجاع الرصيد", "callback_data": f"ord_cancel:{order_id}"},
+                    ],
+                    [{"text": "📋 طلباتي", "callback_data": "my_orders"}],
+                ],
+            )
+            return
+
+        if provider_is_configured(db=db):
+            pull = provider_get_number(cc, sc, db=db)
+            if pull["ok"]:
+                answer_cb(cb_id)
+                adjust_user_balance(user_id, -price)
+                order_id = f"P{int(time.time())}{random.randint(100, 999)}"
+                order = {
+                    "id": order_id,
+                    "user_id": int(user_id),
+                    "source": "remote",
+                    "activation_id": pull["activation_id"],
+                    "country_code": cc,
+                    "country_name": country["name"],
+                    "service_code": sc,
+                    "service_name": offer["name"],
+                    "phone_number": pull["phone_number"],
+                    "price": price,
+                    "status": "WAITING",
+                    "code": "",
+                    "created_at": int(time.time()),
+                }
+                save_order(order)
+                edit_msg(
+                    user_id,
+                    message_id,
+                    MSGS["ORDER_NUMBER_MESSAGE"] % (country["name"], offer["name"], order["phone_number"], price, order_id),
+                    [
+                        [{"text": "📩 طلب كود", "callback_data": f"ord_check:{order_id}"}],
+                        [
+                            {"text": "🔁 إعادة طلب الكود", "callback_data": f"ord_resend:{order_id}"},
+                            {"text": "❌ إلغاء واسترجاع الرصيد", "callback_data": f"ord_cancel:{order_id}"},
+                        ],
+                        [{"text": "📋 طلباتي", "callback_data": "my_orders"}],
+                    ],
+                )
                 return
-        await event.edit(f"- فشل حذف الرقم `+{phone_number}` من قائمة الارقام المسجلة في دولة {name} ❌", parse_mode="markdown", buttons=kb)
-        return
 
-    if data == "add":
-        countries = db.get("countries")
-        buttons = build_countries_keyboard(countries, "rig", "add", "main", 0, "all", "price")
-        await event.edit("- اختر الدولة التي تريد اضافة الرقم بها", parse_mode="markdown", buttons=buttons)
-        return
-
-    if data.startswith(("rig:", "rig_")):
-        sep = ":" if data.startswith("rig:") else "_"
-        parts = data.split(sep)
-        calling_code = parts[1]
-        c = find_country_by_code(calling_code)
-        name = c["name"] if c else (parts[2] if len(parts) > 2 else calling_code)
-        async with bot.conversation(event.chat_id) as x:
-            await x.send_message(f"- ارسل الان رقم حساب التليجرام مع رمز النداء لاضافته الي قائمة حسابات دولة {name}")
-            txt = await x.get_response()
-            phone_number = txt.text.replace("+", "").replace(" ", "")
-            app = TelegramClient(StringSession(), api_id=API_ID, api_hash=API_HASH)
-            await app.connect()
-            try:
-                await app.send_code_request(phone_number)
-            except ApiIdInvalidError:
-                await x.send_message("ʏᴏᴜʀ **ᴀᴩɪ_ɪᴅ** ᴀɴᴅ **ᴀᴩɪ_ʜᴀsʜ** ᴄᴏᴍʙɪɴᴀᴛɪᴏɴ ᴅᴏᴇsɴ'ᴛ ᴍᴀᴛᴄʜ ᴡɪᴛʜ ᴛᴇʟᴇɢʀᴀᴍ ᴀᴩᴩs sʏsᴛᴇᴍ.")
-                return
-            except PhoneNumberInvalidError:
-                await x.send_message("ᴛʜᴇ **ᴩʜᴏɴᴇ_ɴᴜᴍʙᴇʀ** ʏᴏᴜ'ᴠᴇ sᴇɴᴛ ᴅᴏᴇsɴ'ᴛ ʙᴇʟᴏɴɢ ᴛᴏ ᴀɴʏ ᴛᴇʟᴇɢʀᴀᴍ ᴀᴄᴄᴏᴜɴᴛ.")
-                return
-            await x.send_message("- تم ارسال كود التحقق الخاص بك علي حسابك علي تليجرام.\n\n- ارسل الكود بالتنسيق التالي : 1 2 3 4 5")
-            txt = await x.get_response()
-            otp = txt.text.replace(" ", "")
-            try:
-                await app.sign_in(phone_number, otp, password=None)
-                string_session = app.session.save()
-                acc_data = {"phone_number": phone_number, "two-step": "AmmarKing", "session": string_session}
-                accounts = db.get(f"accounts_{calling_code}") if db.exists(f"accounts_{calling_code}") else []
-                accounts.append(acc_data)
-                db.set(f"accounts_{calling_code}", accounts)
-                await x.send_message(f"- تم اضافة الحساب الي قائمة الحسابات لدولة {name}\n- عدد ارقام هذه الدولة : {len(accounts)}\n\n- الرقم جاهز الان للبيع ✅")
-            except PhoneCodeInvalidError:
-                await x.send_message("ᴛʜᴇ ᴏᴛᴩ ʏᴏᴜ'ᴠᴇ sᴇɴᴛ ɪs **ᴡʀᴏɴɢ.**")
-            except PhoneCodeExpiredError:
-                await x.send_message("ᴛʜᴇ ᴏᴛᴩ ʏᴏᴜ'ᴠᴇ sᴇɴᴛ ɪs **ᴇxᴩɪʀᴇᴅ.**")
-            except SessionPasswordNeededError:
-                await x.send_message("- ارسل رمز التحقق بخطوتين الخاص بحسابك")
-                txt = await x.get_response()
-                password = txt.text
-                try:
-                    await app.sign_in(password=password)
-                except PasswordHashInvalidError:
-                    await x.send_message("ᴛʜᴇ ᴩᴀssᴡᴏʀᴅ ʏᴏᴜ'ᴠᴇ sᴇɴᴛ ɪs ᴡʀᴏɴɢ.")
-                    return
-                string_session = app.session.save()
-                acc_data = {"phone_number": phone_number, "two-step": password, "session": string_session}
-                accounts = db.get(f"accounts_{calling_code}") if db.exists(f"accounts_{calling_code}") else []
-                accounts.append(acc_data)
-                db.set(f"accounts_{calling_code}", accounts)
-                await x.send_message(f"- تم اضافة الحساب الي قائمة الحسابات لدولة {name}\n- عدد ارقام هذه الدولة : {len(accounts)}\n\n- الرقم جاهز الان للبيع ✅")
-        return
-
-    if data == "zip_all":
-        try:
-            shutil.make_archive("database", "zip", "./database")
-            with open("database.zip", "rb") as zip_file:
-                await client.send_file(user_id, zip_file, attributes=[DocumentAttributeFilename(file_name="database.zip")])
-            os.remove("database.zip")
-        except Exception as a:
-            print(a)
-        return
-
-    if data.startswith("get:"):
-        parts = data.split(":")
-        phone_number = parts[1]
-        calling_code = parts[2]
-        c = find_country_by_code(calling_code)
-        name = c["name"] if c else (parts[3] if len(parts) > 3 else calling_code)
-        price = c["price"] if c else (parts[4] if len(parts) > 4 else "0")
-        info = db.get(f"accounts_{calling_code}") if db.exists(f"accounts_{calling_code}") else []
-        keyboard = [[Button.inline("رجوع ↩️", data="main")]]
-        for i in info:
-            if i["phone_number"] == phone_number:
-                code = await get_code(i["session"])
-                try:
-                    int(code)
-                    text = f"الحساب : `+{i['phone_number']}`\nتحقق بخطوتين : `{i['two-step']}`\n✅ الكود : `{code}`\n\nتم ايجاد الكود، سيتم ايقاف الاتصال بالحساب"
-                    current_time = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                    me = await client.get_me()
-                    keyboards = [[KeyboardButtonUrl("شراء حساب تليجرام", url=f"https://t.me/{me.username}")]]
-                    if db.exists("trust_channel"):
-                        await client.send_message(
-                            db.get("trust_channel"),
-                            msgs["TRUST_MESSAGE"].format(name, f"{phone_number}"[:8], price, f"{user_id}"[:8], code, current_time),
-                            buttons=keyboards,
-                            parse_mode="markdown",
-                        )
-                    info.remove(i)
-                    db.set(f"accounts_{calling_code}", info)
-                except Exception as a:
-                    print(a)
-                    text = f"الحساب : `+{i['phone_number']}`\nتحقق بخطوتين : `{i['two-step']}`\n❌ الكود : `{code}`\n\nلم يتم ايجاد الكود."
-                await bot.send_message(event.chat_id, text, buttons=keyboard)
-                return
-        return
-
-    if data == "add_country":
-        async with bot.conversation(event.chat_id) as x:
-            await x.send_message("- ارسل الان الدولة مع العلم الخاص بها مثال:\n- مصر 🇪🇬")
-            name = await x.get_response()
-            await x.send_message(f"- ارسل الان رمز النداء الخاص بدولة {name.text} متبوع بـ + مثال\n: +20")
-            calling_code = await x.get_response()
-            await x.send_message("- ارسل الان سعر الرقم لهذه الدولة بعملة الـ $")
-            price = await x.get_response()
-            try:
-                float(price.text)
-            except ValueError:
-                await x.send_message("- رجاء ارسل رقم فقط، اعد تسجيل الدولة")
-                return
-            await x.send_message(f"- ارسل الان سعر بيع الارقام لدولة {name.text}")
-            sell_price = await x.get_response()
-            countries = db.get("countries")
-            countries.append({
-                "name": name.text,
-                "calling_code": calling_code.text,
-                "price": price.text,
-                "sell_price": sell_price.text,
-                "region": "foreign",
-            })
-            db.set("countries", countries)
-            await x.send_message(f"- تم حفظ الدولة بنجاح ✅\n- عدد الدول المضافة : {len(countries)}")
-        return
-
-    if data == "del_country":
-        countries = db.get("countries")
-        buttons = build_countries_keyboard(countries, "delete", "del_country", "main", 0, "all", "price")
-        await event.edit("- اختر الدولة التي تريد حذفها", parse_mode="markdown", buttons=buttons)
-        return
-
-    if data.startswith(("delete:", "delete_")):
-        sep = ":" if data.startswith("delete:") else "_"
-        calling_code = data.split(sep)[1]
-        countries = db.get("countries")
-        buttons = [[Button.inline("رجوع ↩️", data="del_country")]]
-        for c in countries:
-            if c["calling_code"] == calling_code:
-                countries.remove(c)
-                db.set("countries", countries)
-                await event.edit("- تم حذف الدولة بنجاح ✅", parse_mode="markdown", buttons=buttons)
-                return
-        await event.edit("- فشل حذف الدولة ❌", parse_mode="markdown", buttons=buttons)
-        return
-
-    if data.startswith(("countries:", "countries_")):
-        sep = ":" if data.startswith("countries:") else "_"
-        parts = data.split(sep)
-        calling_code = parts[1]
-        c = find_country_by_code(calling_code)
-        name = c["name"] if c else (parts[2] if len(parts) > 2 else calling_code)
-        price = c["price"] if c else (parts[3] if len(parts) > 3 else "0")
-        coins = db.get(f"user_{user_id}")["coins"]
-        if float(coins) < float(price):
-            return await event.answer("- رصيدك لا يكفي لشراء اي ارقام من هذه الدولة.", alert=True)
-        accounts = db.get(f"accounts_{calling_code}") if db.exists(f"accounts_{calling_code}") else []
-        if not accounts:
-            return await event.answer("- لا توجد أي حسابات في هذه الدولة.", alert=True)
-        keyboard = [
+        answer_cb(cb_id)
+        edit_msg(
+            user_id,
+            message_id,
+            f"⏳ <b>يتم الآن تحديث مخزون خدمة {offer['name']} في {country['name']}</b>\n\n💰 السعر : <b>{price} $</b>\nيمكنك إرسال طلب توفير فوري للإدارة ليصلك الرقم والكود مباشرة دون خصم رصيدك حتى يتوفر، أو اختيار دولة/خدمة أخرى:",
             [
-                Button.inline("الغاء ❌", data="back"),
-                Button.inline("تأكيد ✅", data=f"buy:{calling_code}"),
-            ]
-        ]
-        await event.edit(msgs["BUY_MESSAGE"].format(name, price), parse_mode="markdown", buttons=keyboard)
+                [{"text": "📩 إرسال طلب توفير رقم فوري", "callback_data": f"req_svc:{cc}:{sc}"}],
+                [{"text": "↩️ اختيار خدمة أخرى", "callback_data": f"countries:{cc}"}],
+                [{"text": "🌍 اختيار دولة أخرى", "callback_data": "buy"}],
+            ],
+        )
         return
 
-    if data.startswith(("buy:", "buy_")):
+    if data.startswith("req_svc:"):
+        p = data.split(":")
+        cc, sc = (p[1] if len(p) > 1 else ""), (p[2] if len(p) > 2 else "tg")
+        country = find_country_by_code(cc)
+        svc = get_service_by_code(sc)
+        if country is None or svc is None:
+            answer_cb(cb_id, "⚠️ بيانات الطلب غير مكتملة.", True)
+            return
+        answer_cb(cb_id, "✅ تم إرسال طلبك للإدارة!")
+        notify_admins(
+            f"📩 <b>طلب رقم جديد من عميل</b>\n\n🆔 العميل : <code>{user_id}</code>\n🌍 الدولة : <b>{country['name']}</b> (<code>{cc}</code>)\n🧩 الخدمة : <b>{svc['emoji']} {svc['name']}</b>",
+            [[{"text": "💬 مراسلة العميل", "callback_data": f"reply_{user_id}"}]],
+        )
+        edit_msg(
+            user_id,
+            message_id,
+            f"✅ <b>تم إرسال طلبك بنجاح!</b>\n\n🌍 الدولة : <b>{country['name']}</b>\n🧩 الخدمة : <b>{svc['name']}</b>\n\nسيتم التواصل معك فور توفر الرقم. لم يتم خصم أي مبلغ من رصيدك.",
+            [[{"text": "↩️ العودة للقائمة الرئيسية", "callback_data": "main"}]],
+        )
+        return
+
+    # ==================== زر طلب كود مباشر ====================
+    if data == "req_code_menu":
+        answer_cb(cb_id)
+        waiting = [o for o in get_user_orders(user_id, 20) if o.get("status") == "WAITING"]
+        if not waiting:
+            edit_msg(
+                user_id,
+                message_id,
+                "📩 <b>قسم طلب الكود</b>\n\nلا توجد لديك أرقام بانتظار الكود حالياً.\nاضغط (شراء رقم) لاختيار الدولة والخدمة والحصول على رقم فوري ثم طلب الكود مباشرة داخل البوت:",
+                [
+                    [{"text": "🛒 شراء رقم الآن", "callback_data": "buy"}],
+                    [{"text": "📋 طلباتي وأرقامي", "callback_data": "my_orders"}],
+                    [{"text": "⦉ رجوع ⬅️ ⦊", "callback_data": "main"}],
+                ],
+            )
+            return
+        text = "<b>📩︙طلب كود التفعيل</b>\n\nاختر الرقم الذي تريد طلب أو جلب الكود له الآن:\n\n"
+        btns = []
+        for o in waiting:
+            text += f"⏳ <b>{o['service_name']}</b> ({o['country_name']}) — <code>+{o['phone_number']}</code>\n"
+            btns.append([
+                {"text": f"📩 طلب كود +{o['phone_number']}", "callback_data": f"ord_check:{o['id']}"},
+                {"text": "🔁 إعادة طلب", "callback_data": f"ord_resend:{o['id']}"},
+            ])
+        btns.append([{"text": "⦉ رجوع ⬅️ ⦊", "callback_data": "main"}])
+        edit_msg(user_id, message_id, text, btns)
+        return
+
+    if data.startswith("ord_resend:"):
+        order_id = data.split(":", 1)[1]
+        order = get_order(order_id)
+        if order is None or str(order.get("user_id")) != str(user_id):
+            answer_cb(cb_id, "⚠️ الطلب غير موجود.", True)
+            return
+        if order.get("status") != "WAITING":
+            answer_cb(cb_id, "⚠️ هذا الطلب لم يعد بانتظار كود.", True)
+            return
+        if order.get("source") == "local":
+            fetched = get_code(order.get("session", ""))
+            if fetched.isdigit():
+                order["status"] = "COMPLETED"
+                order["code"] = fetched
+                save_order(order)
+                publish_trust_message(order["country_name"], order["service_name"], order["phone_number"], order["price"], user_id, fetched)
+                answer_cb(cb_id, f"✅ وصل الكود: {fetched}", True)
+                edit_msg(user_id, message_id, f"<b>✅︙وصل كود التفعيل بنجاح!</b>\n\n📞 الرقم : <code>+{order['phone_number']}</code>\n📥 الكود : <code>{fetched}</code>", [[{"text": "↩️ القائمة الرئيسية", "callback_data": "main"}]])
+            else:
+                answer_cb(cb_id, "📩 تم إرسال طلب الكود، انتظر لحظات ثم اضغط (📩 طلب كود).", True)
+            return
+        ok = provider_request_resend(str(order.get("activation_id", "")), db=db)
+        if ok:
+            answer_cb(cb_id, "✅ تم إرسال طلب إعادة إرسال الكود بنجاح! انتظر 20-60 ثانية ثم اضغط (📩 طلب كود).", True)
+        else:
+            answer_cb(cb_id, "⏳ يرجى الانتظار قليلاً ثم الضغط على (📩 طلب كود) لتحديث الحالة.", True)
+        return
+
+    if data.startswith("ord_check:"):
+        order_id = data.split(":", 1)[1]
+        order = get_order(order_id)
+        if order is None or str(order.get("user_id")) != str(user_id):
+            answer_cb(cb_id, "⚠️ الطلب غير موجود.", True)
+            return
+        if order.get("status") == "COMPLETED" and order.get("code"):
+            answer_cb(cb_id, f"✅ الكود: {order['code']}", True)
+            return
+        if order.get("status") == "CANCELLED":
+            answer_cb(cb_id, "❌ هذا الطلب ملغى مسبقاً.", True)
+            return
+
+        code = ""
+        if order.get("source") == "local":
+            fetched = get_code(order.get("session", ""))
+            if fetched.isdigit():
+                code = fetched
+        else:
+            st = provider_get_status(str(order.get("activation_id", "")), db=db)
+            if st["state"] == "CODE" and st["code"]:
+                code = st["code"]
+                provider_set_status(str(order.get("activation_id", "")), 6, db=db)
+            elif st["state"] == "CANCELLED":
+                order["status"] = "CANCELLED"
+                save_order(order)
+                new_bal = adjust_user_balance(user_id, float(order["price"]))
+                answer_cb(cb_id, "تم إلغاء الرقم واسترجاع الرصيد.", True)
+                edit_msg(user_id, message_id, f"❌ تم إلغاء الطلب <code>{order_id}</code> لانتهاء المهلة وتم استرجاع <b>{order['price']} $</b>.\n💳 رصيدك الحالي: <b>{new_bal} $</b>", [[{"text": "↩️ القائمة الرئيسية", "callback_data": "main"}]])
+                return
+
+        if code:
+            order["status"] = "COMPLETED"
+            order["code"] = code
+            save_order(order)
+            publish_trust_message(order["country_name"], order["service_name"], order["phone_number"], order["price"], user_id, code)
+            answer_cb(cb_id, "✅ وصل كود التفعيل!")
+            two_step_line = f"\n🔐 التحقق بخطوتين : <code>{order['two_step']}</code>" if order.get("two_step") else ""
+            edit_msg(
+                user_id,
+                message_id,
+                f"<b>✅︙وصل كود التفعيل بنجاح!</b>\n\n🌍︙الدولة : <b>{order['country_name']}</b>\n🧩︙الخدمة : <b>{order['service_name']}</b>\n📞︙الرقم : <code>+{order['phone_number']}</code>{two_step_line}\n📥︙الكود : <code>{code}</code>\n\n🎉 نتمنى لك استخداماً سعيداً!",
+                [[{"text": "🌍 شراء رقم آخر", "callback_data": "buy"}, {"text": "↩️ القائمة الرئيسية", "callback_data": "main"}]],
+            )
+        else:
+            answer_cb(cb_id, "⏳ لم يصل الكود بعد، انتظر قليلاً ثم اضغط (📩 طلب كود) مجدداً.", True)
+        return
+
+    if data.startswith("ord_cancel:"):
+        order_id = data.split(":", 1)[1]
+        order = get_order(order_id)
+        if order is None or str(order.get("user_id")) != str(user_id):
+            answer_cb(cb_id, "⚠️ الطلب غير موجود.", True)
+            return
+        if order.get("status") != "WAITING":
+            answer_cb(cb_id, "⚠️ لا يمكن إلغاء هذا الطلب في حالته الحالية.", True)
+            return
+        if order.get("source") == "local":
+            accounts = db.get(f"accounts_{order['country_code']}", [])
+            accounts.append({
+                "phone_number": order["phone_number"],
+                "two-step": order.get("two_step", ""),
+                "session": order.get("session", ""),
+            })
+            db.set(f"accounts_{order['country_code']}", accounts)
+        else:
+            provider_set_status(str(order.get("activation_id", "")), 8, db=db)
+        order["status"] = "CANCELLED"
+        save_order(order)
+        new_bal = adjust_user_balance(user_id, float(order["price"]))
+        answer_cb(cb_id, f"✅ تم الإلغاء واسترجاع {order['price']} $ إلى رصيدك!", True)
+        edit_msg(
+            user_id,
+            message_id,
+            f"❌ <b>تم إلغاء الطلب واسترجاع الرصيد بنجاح</b>\n\n🆔 رقم الطلب : <code>{order_id}</code>\n💰 المبلغ المسترجع : <b>{order['price']} $</b>\n💳 رصيدك الحالي : <b>{new_bal} $</b>",
+            [[{"text": "🌍 العودة للدول", "callback_data": "buy"}, {"text": "↩️ القائمة الرئيسية", "callback_data": "main"}]],
+        )
+        return
+
+    if data == "my_orders":
+        answer_cb(cb_id)
+        orders = get_user_orders(user_id, 10)
+        if not orders:
+            edit_msg(
+                user_id,
+                message_id,
+                "📋 <b>ليس لديك طلبات أرقام حتى الآن.</b>\n\nاختر دولة وخدمة لبدء الشراء الآن:",
+                [[{"text": "🛒 شراء رقم الآن", "callback_data": "buy"}], [{"text": "⦉ رجوع ⬅️ ⦊", "callback_data": "main"}]],
+            )
+            return
+        text = "<b>📋︙آخر طلباتك وأرقامك :</b>\n\n"
+        btns = []
+        for o in orders:
+            st_icon = "✅" if o.get("status") == "COMPLETED" else ("❌" if o.get("status") == "CANCELLED" else "⏳")
+            code_txt = f" | الكود: <code>{o['code']}</code>" if o.get("code") else ""
+            text += f"{st_icon} <b>{o['service_name']}</b> ({o['country_name']}) — <code>+{o['phone_number']}</code>{code_txt}\n"
+            if o.get("status") == "WAITING":
+                btns.append([
+                    {"text": f"📩 طلب كود +{o['phone_number']}", "callback_data": f"ord_check:{o['id']}"},
+                    {"text": "❌ إلغاء", "callback_data": f"ord_cancel:{o['id']}"},
+                ])
+        btns.append([{"text": "⦉ رجوع ⬅️ ⦊", "callback_data": "main"}])
+        edit_msg(user_id, message_id, text, btns)
+        return
+
+    if data.startswith("get:") and is_admin_user(user_id):
+        answer_cb(cb_id)
+        p = data.split(":")
+        pn, cc = p[1], p[2]
+        c = find_country_by_code(cc)
+        nm = c["name"] if c else cc
+        pr = c["price"] if c else "0"
+        info = db.get(f"accounts_{cc}", [])
+        kb = [[{"text": "رجوع ↩️", "callback_data": "admin_panel"}]]
+        for idx, i in enumerate(info):
+            if str(i.get("phone_number")) == str(pn):
+                code = get_code(i.get("session", ""))
+                if code.isdigit():
+                    text = f"الحساب : <code>+{i['phone_number']}</code>\nتحقق بخطوتين : <code>{i.get('two-step', '')}</code>\n✅ الكود : <code>{code}</code>"
+                    publish_trust_message(nm, "تليجرام 💙", str(pn), pr, user_id, code)
+                    info.pop(idx)
+                    db.set(f"accounts_{cc}", info)
+                else:
+                    text = f"الحساب : <code>+{i['phone_number']}</code>\nتحقق بخطوتين : <code>{i.get('two-step', '')}</code>\n❌ الكود : <code>{code}</code>\n\nلم يتم إيجاد الكود."
+                send_msg(user_id, text, kb)
+                return
+        return
+
+    if data.startswith("buy:") or data.startswith("buy_"):
         sep = ":" if data.startswith("buy:") else "_"
-        parts = data.split(sep)
-        calling_code = parts[1]
-        c = find_country_by_code(calling_code)
-        price = c["price"] if c else (parts[3] if len(parts) > 3 else "0")
-        acc = db.get(f"user_{user_id}")
-        if float(acc["coins"]) < float(price):
-            return await event.answer("- رصيدك لا يكفي.", alert=True)
-        info = db.get(f"accounts_{calling_code}") if db.exists(f"accounts_{calling_code}") else []
-        if not info:
-            return await event.answer("- لا توجد حسابات متاحة حالياً.", alert=True)
-        acc["coins"] -= float(price)
-        db.set(f"user_{user_id}", acc)
-        i = random.choice(info)
-        text = f"- الحساب : `+{i['phone_number']}`\n- تحقق بخطوتين : `{i['two-step']}`\n\n**• قم بتطلب الحصول علي الكود اولا ثم اضغط علي الزر ادناه**"
-        await event.edit(text, buttons=[[Button.inline("الحصول علي الكود", data=f"get:{i['phone_number']}:{calling_code}")]])
-        return
-
-    if data == "add_admin":
-        async with bot.conversation(event.chat_id) as x:
-            await x.send_message("- ارسل الان ايدي الادمن الذي تريد رفعه")
-            name = await x.get_response()
-            if not name.text.isdigit():
-                return await x.send_message("- ارسل الايدي ارقام فقط")
-            aid = int(name.text)
-            admins = [int(a) for a in db.get("admins")]
-            if aid in admins:
-                return await x.send_message("- العضو ادمن بالفعل ❌")
-            admins.append(aid)
-            db.set("admins", admins)
-            await x.send_message("- تم اضافة العضو ادمن بنجاح ✅")
-        return
-
-    if data == "del_admin":
-        async with bot.conversation(event.chat_id) as x:
-            await x.send_message("- ارسل الان ايدي الادمن الذي تريد حذفه")
-            name = await x.get_response()
-            if not name.text.isdigit():
-                return await x.send_message("- ارسل الايدي ارقام فقط")
-            aid = int(name.text)
-            admins = [int(a) for a in db.get("admins")]
-            if aid not in admins:
-                return await x.send_message("- العضو ليس ادمن بالبوت ❌")
-            admins.remove(aid)
-            db.set("admins", admins)
-            await x.send_message("- تم ازالة العضو من الادمن بنجاح ✅")
-        return
+        cc = data.split(sep)[1]
+        view = build_country_services_view(cc, user_id)
+        if view is not None:
+            answer_cb(cb_id)
+            edit_msg(user_id, message_id, view["text"], view["buttons"])
+        else:
+            answer_cb(cb_id, "⚠️ الدولة غير موجودة.", True)
 
 
-async def count_ses(session):
+def process_update(update: dict) -> None:
     try:
-        app = TelegramClient(StringSession(session), api_id=API_ID, api_hash=API_HASH)
-        await app.connect()
-        try:
-            await app(functions.auth.ResetAuthorizationsRequest())
-        except Exception:
-            pass
-        unauthorized_attempts = await app(GetAuthorizationsRequest())
-        return [i.device_model for i in unauthorized_attempts.authorizations]
-    except Exception as a:
-        print(str(a))
-        return str(a)
+        if "pre_checkout_query" in update:
+            pcq = update["pre_checkout_query"]
+            bot_send("answerPreCheckoutQuery", {"pre_checkout_query_id": pcq["id"], "ok": True})
+        elif "message" in update:
+            handle_message(update["message"])
+        elif "callback_query" in update:
+            handle_callback(update["callback_query"])
+    except Exception as e:
+        print(f"[ERROR] {e}", flush=True)
+
+
+def run_polling() -> None:
+    print(f"Bot @{BOT_USERNAME} is running (Python Long-Polling)...", flush=True)
+    # إزالة أي Webhook سابق ليعمل البوت مباشرة بدون متصفح
+    bot_send("deleteWebhook", {"drop_pending_updates": False})
+    offset = 0
+    while True:
+        res = bot_send(
+            "getUpdates",
+            {
+                "offset": offset,
+                "timeout": 25,
+                "allowed_updates": ["message", "callback_query", "pre_checkout_query"],
+            },
+        )
+        if res.get("ok") and isinstance(res.get("result"), list):
+            for upd in res["result"]:
+                offset = max(offset, int(upd.get("update_id", 0)) + 1)
+                process_update(upd)
+        else:
+            time.sleep(2)
 
 
 if __name__ == "__main__":
-    print(f"Bot @{bot_username} is running...")
-    client.run_until_disconnected()
+    run_polling()
